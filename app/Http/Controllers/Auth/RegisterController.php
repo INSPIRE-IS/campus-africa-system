@@ -26,6 +26,7 @@ use App\Models\StudentsInfo;
 use App\Models\RoomTypes;
 use DateTime;
 use App\Models\BookingPayment;
+use App\Services\XmasBookingFeePromotion;
 use App\Jobs\SendApplicationThankYouMail;
 use App\Models\QuestionOption;
 use App\Models\StudentQuestionAnswer;
@@ -386,6 +387,13 @@ class RegisterController extends Controller
                             }
                         }
                     }
+                    $promoFee = app(XmasBookingFeePromotion::class)->discountedFee(
+                        $bookingPrice, $bookinfRefNo->year, $booking->property
+                    );
+                    if ($promoFee !== null) {
+                        $bookingPrice = $promoFee;
+                        $booking->update(['room_rate' => $promoFee]);
+                    }
                     ///////////////////////////////////////////////////////
                     // 5. Pricing logic
                     //TODO:: TEMP Add pricing logic
@@ -479,6 +487,7 @@ class RegisterController extends Controller
                     BookingPayment::create([
                         "bookingId" => $bookinfRefNo->id,
                         "booking_fee" => $bookingPrice,
+                        'booking_fee_promotion' => $promoFee === null ? null : config('xmas_booking_fee.campaign'),
                         "booking_fee_waived" => 0,
                         "rob_b_waived" => 0,
                         "loan_admin_fee" => $admin_fee,

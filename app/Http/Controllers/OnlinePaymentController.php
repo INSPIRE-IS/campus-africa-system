@@ -30,6 +30,18 @@ class OnlinePaymentController extends Controller
 
     public function initiate_payment(Request $request)
     {
+        $amount = $request->amount;
+        $bookingForQuote = Booking::where('userId', $request->id)
+            ->where('booking_code', $request->reference)
+            ->whereHas('bookingPayment', function ($query) {
+                $query->whereNotNull('booking_fee_promotion');
+            })
+            ->first();
+        if ($bookingForQuote) {
+            abort_unless((int) Auth::id() === (int) $bookingForQuote->userId, 403);
+            $amount = $bookingForQuote->bookingPayment->promotionalFee($bookingForQuote->room_rate);
+            abort_if((int) $bookingForQuote->cancelled === 1 || $amount <= 0, 422, 'No booking fee is payable.');
+        }
 
         //encryption key set in the Merchant Access Portal
         // $encryptionKey = 'secret';
@@ -49,7 +61,7 @@ class OnlinePaymentController extends Controller
         $data = array(
             'PAYGATE_ID'        => $paygateId,
             'REFERENCE'         => $request->reference,
-            'AMOUNT'            => floatval($request->amount) * 100,
+            'AMOUNT'            => floatval($amount) * 100,
             'CURRENCY'          => 'ZAR',
             'RETURN_URL'        => 'https://' . $_SERVER['HTTP_HOST'] . '/' . $req_url . '/' . $request->id,
             // 'RETURN_URL'        => 'http://'.$_SERVER['HTTP_HOST'].'/'.$req_url.'/'.$request->id,
@@ -88,11 +100,12 @@ class OnlinePaymentController extends Controller
             "requestID" => explode("=", explode("&", $result)[1])[1],
             "checkSum" => explode("=", explode("&", $result)[3])[1],
             "reference" => $request->reference,
-            "amount" => $request->amount,
+            "amount" => $amount,
             "status" => "Initiated",
         ]);
 
-        $this_year = Lookups::resolveYearForUser((int) $request->id, Session::get('year'));
+        $this_year = $bookingForQuote ? $bookingForQuote->year
+            : Lookups::resolveYearForUser((int) $request->id, Session::get('year'));
 
         if ($request->payment_type !== '') {
             Booking::where('userId', $request->id)->where('year', $this_year)->update(['payment_type' => $request->payment_type, 'booking_payment_ref' => $request->reference]);

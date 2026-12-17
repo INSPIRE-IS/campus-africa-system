@@ -35,6 +35,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use App\Support\MonthlyPopDocument;
+use App\Services\XmasBookingFeePromotion;
 
 class ApplicationController extends Controller
 {
@@ -992,6 +993,11 @@ class ApplicationController extends Controller
                     }
                 }
             }
+            $savedFee = optional($booking->bookingPayment)->promotionalFee($booking->room_rate);
+            if ($savedFee !== null) {
+                $room_rate = $savedFee;
+            }
+
             // existing DB updates here
             // Booking::update(...)
             if ($room_rate == "0") {
@@ -1506,6 +1512,10 @@ class ApplicationController extends Controller
         $transaction = OnlinePayments::where("userUid", $userId)->orderBy("created_at", "desc")->first();
 
         $booking = Booking::where('userId', $userId)->where('year', $this_year)->first();
+        $savedFee = optional($booking->bookingPayment)->promotionalFee($booking->room_rate);
+        if ($savedFee !== null) {
+            $booking->room_rate = $savedFee;
+        }
         $propertyTypeInfo = Residence::where('id', $booking->property)->first();
 
         return view('application.retry', ["lookups" => $lookups, "user" => $userInfo, "agent" => $agent, "transaction" => $transaction, "booking" => $booking, "propertyTypeInfo" => $propertyTypeInfo]);
@@ -1540,6 +1550,17 @@ class ApplicationController extends Controller
         // dd($request);
         /** @disregard P1009 */
         $userId = Auth::user()->id;
+        $booking_search = Booking::where('userId', $userId)->where('year', $request->year)->first();
+        $savedFee = $booking_search
+            ? optional($booking_search->bookingPayment)->promotionalFee($booking_search->room_rate)
+            : null;
+        if ($savedFee !== null
+            && ((string) $booking_search->property !== (string) $request->property
+                || (string) $booking_search->roomType !== (string) $request->roomType)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'roomType' => 'This booking already has a promotional fee. Please contact Campus Africa to change the room.',
+            ]);
+        }
 
         $this_year = Lookups::activeYearValue() ?? (string) now()->year;
         //dd($this_year);
@@ -1812,11 +1833,19 @@ class ApplicationController extends Controller
         // $booking = Booking::create($booking_data);
         /** @disregard P1009 */
         $userId = Auth::user()->id;
-        $booking_search = Booking::where('userId', $userId)->where('year', $request->year)->first();
-
+        $promoFee = null;
         if (empty($booking_search)) {
+            $promoFee = app(XmasBookingFeePromotion::class)->discountedFee(
+                $booking_data['room_rate'] ?? null, $request->year, $oldPropReq
+            );
+            if ($promoFee !== null) {
+                $booking_data['room_rate'] = $promoFee;
+            }
             $booking = Booking::create($booking_data);
         } else {
+            if ($savedFee !== null) {
+                $booking_data['room_rate'] = $savedFee;
+            }
             Booking::where('userId', $userId)->where('year', $request->year)->update($booking_data);
             $booking = $booking_search;
         }
@@ -2027,6 +2056,7 @@ class ApplicationController extends Controller
                 BookingPayment::create([
                     "bookingId" => $booking->id,
                     "booking_fee" => $bookingPrice,
+                    'booking_fee_promotion' => $promoFee === null ? null : config('xmas_booking_fee.campaign'),
                     "booking_fee_waived" => 0,
                     "rob_b_waived" => 0,
                     "loan_admin_fee" => $admin_fee,

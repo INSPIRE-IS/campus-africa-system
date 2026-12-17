@@ -43,6 +43,11 @@ class Kernel extends ConsoleKernel
                 ->everyMinute()
                 ->withoutOverlapping(10);
         }
+        if (config('wp_residence_promo_text.enabled')) {
+            $schedule->command('wordpress:residence-promo-text reconcile')
+                ->everyMinute()
+                ->withoutOverlapping(10);
+        }
         // $schedule->command('inspire')->hourly();
         // $schedule->call(function(){
         //     info('Called every minute');
