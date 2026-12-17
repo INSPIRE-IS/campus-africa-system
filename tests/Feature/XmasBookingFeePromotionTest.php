@@ -76,4 +76,37 @@ class XmasBookingFeePromotionTest extends TestCase
         $this->assertSame(0, $payment->promotionalFee(350));
         $this->assertNull((new BookingPayment(['booking_fee' => 500]))->promotionalFee(500));
     }
+
+    public function test_a_full_discount_quotes_and_preserves_a_zero_booking_fee(): void
+    {
+        config(['xmas_booking_fee.enabled' => true, 'xmas_booking_fee.discount_percent' => 100]);
+        CarbonImmutable::setTestNow('2026-12-18T08:00:00+02:00');
+        $promotion = app(XmasBookingFeePromotion::class);
+
+        $fee = $promotion->discountedFee(500, 2027, 10);
+        $this->assertSame(0, $fee);
+        $this->assertNull($promotion->discountedFee(500, 2026, 10));
+        $this->assertNull($promotion->discountedFee(500, 2027, 5));
+        $this->assertNull($promotion->discountedFee(0, 2027, 10));
+        $this->artisan('booking:xmas-bonanza', ['--fee' => '500', '--property' => '10'])
+            ->expectsOutput('During-window preview: R0')
+            ->assertExitCode(0);
+
+        CarbonImmutable::setTestNow('2026-12-28T00:00:00+02:00');
+        $payment = new BookingPayment(['booking_fee' => $fee, 'booking_fee_promotion' => 'test-campaign']);
+        $this->assertSame(0, $payment->promotionalFee(500));
+        $this->assertNull($promotion->discountedFee(500, 2027, 10));
+    }
+
+    public function test_invalid_percentages_do_not_discount_and_partial_discounts_stay_positive(): void
+    {
+        $promotion = app(XmasBookingFeePromotion::class);
+        foreach ([0, -1, 101, 'invalid'] as $discount) {
+            config(['xmas_booking_fee.discount_percent' => $discount]);
+            $this->assertNull($promotion->previewFee(500, 2027, 10));
+        }
+
+        config(['xmas_booking_fee.discount_percent' => 99.9]);
+        $this->assertSame(1, $promotion->previewFee(500, 2027, 10));
+    }
 }

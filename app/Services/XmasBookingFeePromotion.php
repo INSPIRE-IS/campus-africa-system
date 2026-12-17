@@ -46,8 +46,12 @@ class XmasBookingFeePromotion
             || (int) $propertyId <= 0
             || in_array((int) $propertyId, $excluded, true)
             || !is_numeric($normalFee) || (float) $normalFee <= 0
-            || !is_numeric($discount) || $discount <= 0 || $discount >= 100) {
+            || !is_numeric($discount) || $discount <= 0 || $discount > 100) {
             return null;
+        }
+
+        if ((float) $discount === 100.0) {
+            return 0;
         }
 
         // The existing booking fee columns store whole rand.
