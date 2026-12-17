@@ -15,6 +15,7 @@ class BookingPayment extends Model
     protected $fillable = [
         'bookingId',
         'booking_fee',
+        'booking_fee_promotion',
         'booking_fee_waived',
         'rob_b_waived',
         'loan_admin_fee',
@@ -44,5 +45,19 @@ class BookingPayment extends Model
     public function booking()
     {
         return $this->hasOne("App\Models\Booking", "id", "bookingId");
+    }
+
+    public function promotionalFee($bookingRate): ?int
+    {
+        if (!$this->booking_fee_promotion || $this->booking_fee === null) {
+            return null;
+        }
+
+        if ((int) $this->rob_b_waived === 2
+            || ((int) $this->booking_fee_waived === 1 && (string) $bookingRate === '0')) {
+            return 0;
+        }
+
+        return (int) $this->booking_fee;
     }
 }
