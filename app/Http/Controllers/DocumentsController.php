@@ -34,10 +34,15 @@ class DocumentsController extends Controller
 
     public function view_document($id)
     {
+        $viewer = Auth::user();
+        $role = (string) ($viewer->userRole ?? '');
+        abort_unless(in_array($role, ['0', '1', '2', '3'], true), 403);
+
         $file = UserFiles::find($id);
         if (!$file) {
             abort(404, 'Document not found.');
         }
+        abort_if($role === '0' && (int) $file->userUid !== (int) $viewer->id, 403);
 
         // Resolve year deterministically (prefer the file year, then session year, then booking year, then active year).
         $this_year = Lookups::resolveYearForUser((int) $file->userUid, $file->year ?: Session::get('year'));
@@ -47,9 +52,27 @@ class DocumentsController extends Controller
         if (!$user) {
             abort(404, 'Student info not found for the selected year.');
         }
-        $booking = Booking::where('userId', $file->userUid)->where('year', $this_year)->first();
+        $booking = Booking::where('userId', $file->userUid)->where('year', $this_year)
+            ->when($user->bookingId, function ($query, $bookingId) {
+                $query->where('id', $bookingId);
+            })
+            ->first();
         if (!$booking) {
             abort(404, 'Booking not found for the selected year.');
+        }
+        if ($role !== '0') {
+            abort_unless(PropertyPermission::where('userUid', $viewer->id)
+                ->where('property', $booking->property)->exists(), 403);
+
+            // A yearless file cannot be attributed to one residence after a move.
+            if (empty($file->year)) {
+                $hasOtherResidence = Booking::withTrashed()->where('userId', $file->userUid)
+                    ->where(function ($query) use ($booking) {
+                        $query->whereNull('property')->orWhere('property', '!=', $booking->property);
+                    })
+                    ->exists();
+                abort_if($hasOtherResidence, 403);
+            }
         }
         $onlinePayment = OnlinePayments::where('userUid', $file->userUid)->orderBy('created_at', 'desc')->first();
         // $mda_info = MDAInfo::where('userUid', $file->userUid)->where('call_type', '2')->orderBy('created_at', 'desc')->first();
