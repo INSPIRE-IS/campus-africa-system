@@ -26,7 +26,7 @@ use App\Models\StudentsInfo;
 use App\Models\RoomTypes;
 use DateTime;
 use App\Models\BookingPayment;
-use App\Services\XmasBookingFeePromotion;
+use App\Services\BookingPromotions;
 use App\Jobs\SendApplicationThankYouMail;
 use App\Models\QuestionOption;
 use App\Models\StudentQuestionAnswer;
@@ -141,8 +141,8 @@ class RegisterController extends Controller
                 $jsonDataResidence = [];
                 $jsonDataRooms = [];
             } else {
-                $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
-                $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+                $jsonDataResidence = BookingPromotions::residences();
+                $jsonDataRooms = BookingPromotions::rooms();
             }
 
             return DB::transaction(function () use ($request, $jsonDataResidence, $jsonDataRooms) {
@@ -387,12 +387,12 @@ class RegisterController extends Controller
                             }
                         }
                     }
-                    $promoFee = app(XmasBookingFeePromotion::class)->discountedFee(
-                        $bookingPrice, $bookinfRefNo->year, $booking->property
+                    $quote = app(BookingPromotions::class)->quote(
+                        $bookingPrice, $booking->year, $booking->property, $roomTypeId
                     );
-                    if ($promoFee !== null) {
-                        $bookingPrice = $promoFee;
-                        $booking->update(['room_rate' => $promoFee]);
+                    if ($quote !== null) {
+                        $bookingPrice = $quote['fee'];
+                        $booking->update(['room_rate' => $bookingPrice]);
                     }
                     ///////////////////////////////////////////////////////
                     // 5. Pricing logic
@@ -487,7 +487,7 @@ class RegisterController extends Controller
                     BookingPayment::create([
                         "bookingId" => $bookinfRefNo->id,
                         "booking_fee" => $bookingPrice,
-                        'booking_fee_promotion' => $promoFee === null ? null : config('xmas_booking_fee.campaign'),
+                        'booking_fee_promotion' => $quote['campaign'] ?? null,
                         "booking_fee_waived" => 0,
                         "rob_b_waived" => 0,
                         "loan_admin_fee" => $admin_fee,

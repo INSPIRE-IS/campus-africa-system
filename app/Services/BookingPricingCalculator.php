@@ -11,8 +11,8 @@ class BookingPricingCalculator
 {
     public static function fetchWpData()
     {
-        $residences = json_decode(@file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
-        $rooms = json_decode(@file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+        $residences = @BookingPromotions::residences();
+        $rooms = @BookingPromotions::rooms();
 
         if (!is_array($residences)) {
             $residences = [];

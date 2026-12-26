@@ -3540,7 +3540,7 @@ class HomeController extends Controller
             $actionFileData['action'] = "Booking Fee Waived";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -3552,7 +3552,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
             $roomType = "";
             $roomName = "";
@@ -5379,7 +5379,7 @@ class HomeController extends Controller
                 $actionFileData['action'] = "Booking Fee Waived";
             } else {
                 //Get residences from WP
-                $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+                $jsonDataResidence = \App\Services\BookingPromotions::residences();
                 $residenceId = "";
 
                 foreach ($jsonDataResidence as $residence) {
@@ -5391,7 +5391,7 @@ class HomeController extends Controller
                     }
                 }
 
-                $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+                $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
                 $roomType = "";
                 $roomName = "";
@@ -5767,7 +5767,7 @@ class HomeController extends Controller
                     $actionFileData['action'] = "Booking Fee Waived";
                 } else {
                     //Get residences from WP
-                    $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+                    $jsonDataResidence = \App\Services\BookingPromotions::residences();
                     $residenceId = "";
 
                     foreach ($jsonDataResidence as $residence) {
@@ -5779,7 +5779,7 @@ class HomeController extends Controller
                         }
                     }
 
-                    $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+                    $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
                     $roomType = "";
                     $roomName = "";
@@ -7035,9 +7035,9 @@ class HomeController extends Controller
 
             $roomDetails = [];
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
 
             foreach ($jsonDataRooms as $room) {
                 $booking_fee = 0;
@@ -7111,7 +7111,7 @@ class HomeController extends Controller
             $roomDetails = [];
             $propertyDetails = [];
 
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $res) {
@@ -7122,7 +7122,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
             foreach ($jsonDataRooms as $room) {
                 array_push($roomDetails, (object)array("id" => $room->acf->residence, "slug" => $room->slug, "title" => $room->title->rendered, "roomId" => $room->id));
@@ -7776,7 +7776,7 @@ class HomeController extends Controller
                 $booking_data['room_rate'] = "0";
             } else {
                 //Get residences from WP
-                $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+                $jsonDataResidence = \App\Services\BookingPromotions::residences();
                 $residenceId = "";
 
                 foreach ($jsonDataResidence as $residence) {
@@ -7788,7 +7788,7 @@ class HomeController extends Controller
                     }
                 }
 
-                $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+                $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
                 $roomType = "";
                 $roomName = "";
@@ -8026,7 +8026,7 @@ class HomeController extends Controller
             $booking_data['room_rate'] = "0";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -8038,7 +8038,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
             $roomType = "";
             $roomName = "";
@@ -8350,15 +8350,18 @@ class HomeController extends Controller
     public function update_booking_fees(Request $request)
     {
 
-        $bookingList = Booking::whereNotNull('property')->whereNotNull('roomType')->get();
+        $bookingList = Booking::whereNotNull('property')->whereNotNull('roomType')
+            ->whereDoesntHave('bookingPayment', function ($query) {
+                $query->whereNotNull('booking_fee_promotion');
+            })->get();
 
         $lookup = Lookups::where('group_id', '7')->first();
 
         $allResidences = Residence::whereNull('status')->get();
         $allRoomTypes = RoomTypes::get();
 
-        $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
-        $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+        $jsonDataResidence = \App\Services\BookingPromotions::residences();
+        $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
         foreach ($bookingList as $booking) {
             // Booking rows store residence/room type ids; normalize to names for the WP matching below.
@@ -8587,7 +8590,7 @@ class HomeController extends Controller
                 }
             }
 
-            Booking::where('userId', $booking->userId)->update($booking_data);
+            Booking::where('id', $booking->id)->update($booking_data);
 
             $this_year = Lookups::where('group_id', '4')->where('is_active_year', '1')->first();
             $this_year = $this_year->lookup_name;
@@ -10821,7 +10824,7 @@ class HomeController extends Controller
             $booking_data['room_rate'] = "0";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -10833,7 +10836,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
             $roomType = "";
             $roomName = "";
@@ -11093,7 +11096,7 @@ class HomeController extends Controller
             $booking_data['room_rate'] = "0";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -11105,7 +11108,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
             // dd($jsonDataRooms);
 
             $roomType = "";
@@ -11983,7 +11986,7 @@ class HomeController extends Controller
             $actionFileData['action'] = "Booking Fee Waived";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = \App\Services\BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -11995,7 +11998,7 @@ class HomeController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
             $roomType = "";
             $roomName = "";
@@ -13119,7 +13122,7 @@ class HomeController extends Controller
                 $room_rate = "0";
             } else {
                 //Get residences from WP
-                $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+                $jsonDataResidence = \App\Services\BookingPromotions::residences();
                 $residenceId = "";
 
                 foreach ($jsonDataResidence as $residence) {
@@ -13131,7 +13134,7 @@ class HomeController extends Controller
                     }
                 }
 
-                $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+                $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
                 $roomType = "";
                 $roomName = "";
@@ -13202,7 +13205,7 @@ class HomeController extends Controller
                 }
             }
 
-            $bookingPrice = $room_rate;
+            $bookingPrice = optional($booking_new->bookingPayment)->promotionalFee($booking_new->room_rate) ?? $room_rate;
 
             //Get default lease data for the booking
             $lookup_lease_dates = Lookups::where('group_id', '4')->where('is_active_year', '1')->first();

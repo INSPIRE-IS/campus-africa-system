@@ -35,7 +35,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use App\Support\MonthlyPopDocument;
-use App\Services\XmasBookingFeePromotion;
+use App\Services\BookingPromotions;
 
 class ApplicationController extends Controller
 {
@@ -809,8 +809,8 @@ class ApplicationController extends Controller
             return redirect()->route('login');
         }
 
-        $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
-        $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+        $jsonDataResidence = BookingPromotions::residences();
+        $jsonDataRooms = BookingPromotions::rooms();
 
         try {
             $lookups = Lookups::get();
@@ -1729,7 +1729,7 @@ class ApplicationController extends Controller
             $actionFileData['action'] = "Booking Fee Waived";
         } else {
             //Get residences from WP
-            $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
+            $jsonDataResidence = BookingPromotions::residences();
             $residenceId = "";
 
             foreach ($jsonDataResidence as $residence) {
@@ -1741,7 +1741,7 @@ class ApplicationController extends Controller
                 }
             }
 
-            $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+            $jsonDataRooms = BookingPromotions::rooms();
 
             $roomType = "";
             $roomName = "";
@@ -1833,13 +1833,13 @@ class ApplicationController extends Controller
         // $booking = Booking::create($booking_data);
         /** @disregard P1009 */
         $userId = Auth::user()->id;
-        $promoFee = null;
+        $quote = null;
         if (empty($booking_search)) {
-            $promoFee = app(XmasBookingFeePromotion::class)->discountedFee(
-                $booking_data['room_rate'] ?? null, $request->year, $oldPropReq
+            $quote = app(BookingPromotions::class)->quote(
+                $booking_data['room_rate'] ?? null, $request->year, $oldPropReq, $roomTypeId
             );
-            if ($promoFee !== null) {
-                $booking_data['room_rate'] = $promoFee;
+            if ($quote !== null) {
+                $booking_data['room_rate'] = $quote['fee'];
             }
             $booking = Booking::create($booking_data);
         } else {
@@ -2056,7 +2056,7 @@ class ApplicationController extends Controller
                 BookingPayment::create([
                     "bookingId" => $booking->id,
                     "booking_fee" => $bookingPrice,
-                    'booking_fee_promotion' => $promoFee === null ? null : config('xmas_booking_fee.campaign'),
+                    'booking_fee_promotion' => $quote['campaign'] ?? null,
                     "booking_fee_waived" => 0,
                     "rob_b_waived" => 0,
                     "loan_admin_fee" => $admin_fee,
