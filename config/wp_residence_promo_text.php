@@ -1,7 +1,8 @@
 <?php
 
 return [
-    'enabled' => env('WP_RESIDENCE_PROMO_TEXT_ENABLED', false),
+    // Original snapshot identity for the Christmas handoff, not a live switch.
+    'enabled' => false,
     // Use a new campaign key before scheduling a different offer.
     'campaign' => 'xmas-bonanza-2026',
     'timezone' => 'Africa/Johannesburg',

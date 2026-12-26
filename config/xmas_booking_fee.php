@@ -1,7 +1,8 @@
 <?php
 
 return [
-    'enabled' => env('XMAS_BOOKING_FEE_ENABLED', false),
+    // Legacy preview only. The live schedule is in booking_promotions.
+    'enabled' => false,
     'campaign' => 'xmas-bonanza-2026',
     'booking_year' => 2027,
     'timezone' => 'Africa/Johannesburg',

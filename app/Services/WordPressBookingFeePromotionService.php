@@ -421,16 +421,26 @@ class WordPressBookingFeePromotionService
         return $response->json();
     }
 
-    private function inventory()
+    public function inventory(?array $residenceSlugs = null)
     {
         $this->assertReadConfiguration();
-        $residenceResponse = $this->request()->get($this->wordpressUrl . '/residences', ['per_page' => 100]);
-        $roomResponse = $this->request()->get($this->wordpressUrl . '/rooms', ['per_page' => 100]);
+        $params = ['per_page' => 100];
+        if ($residenceSlugs !== null) {
+            // Do not use an anonymous, cached listing as the restoration baseline.
+            $params['context'] = 'edit';
+            $params['status'] = 'publish';
+        }
+        $residenceResponse = $this->request()->get($this->wordpressUrl . '/residences', $params);
+        $roomResponse = $this->request()->get($this->wordpressUrl . '/rooms', $params);
 
         $this->assertSuccessful($residenceResponse, 'read residences');
         $this->assertSuccessful($roomResponse, 'read rooms');
+        if ($residenceSlugs !== null && ((int) $roomResponse->header('X-WP-TotalPages') > 1
+            || (int) $residenceResponse->header('X-WP-TotalPages') > 1)) {
+            throw new RuntimeException('WordPress inventory is paginated. Refusing partial publication.');
+        }
 
-        $configuredResidences = $this->config['residences'] ?? [];
+        $configuredResidences = $residenceSlugs ?? $this->config['residences'] ?? [];
         $residences = collect($residenceResponse->json())
             ->filter(function ($residence) use ($configuredResidences) {
                 return array_key_exists((int) $residence['id'], $configuredResidences);
@@ -553,6 +563,30 @@ class WordPressBookingFeePromotionService
     private function targetKey(array $target)
     {
         return $target['post_type'] . ':' . $target['id'] . ':' . $target['field'];
+    }
+
+    public function readCampaignPost(string $type, int $id): array
+    {
+        $this->assertReadConfiguration();
+        if (!in_array($type, ['residences', 'rooms'], true) || $id <= 0) {
+            throw new RuntimeException('Unexpected promotion post.');
+        }
+        $response = $this->request()->get($this->wordpressUrl . "/{$type}/{$id}", ['context' => 'edit']);
+        $this->assertSuccessful($response, "read {$type} {$id}");
+        if ((int) $response->json('id') !== $id || !is_array($response->json('acf'))) {
+            throw new RuntimeException("Unexpected WordPress response for {$type} {$id}.");
+        }
+        return $response->json();
+    }
+
+    public function publishField(array $target, $value)
+    {
+        if (!config('services.wordpress.writes_enabled')
+            || !in_array($target['field'], ['booking_fee', 'booking_fee_override', 'promo_text', 'price_from'], true)) {
+            throw new RuntimeException('WordPress field write not allowed.');
+        }
+        $this->assertReadConfiguration();
+        return $this->writeField($target, $value);
     }
 
     private function writeField(array $target, $value)

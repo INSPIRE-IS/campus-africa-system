@@ -35,18 +35,10 @@ class Kernel extends ConsoleKernel
         $schedule->command('booking:send-monthly-pop')
             ->dailyAt('06:00');
 
-        if (config('booking_promotions.black_friday_2026.enabled')) {
-            $schedule->command('wordpress:black-friday-booking-fee reconcile')
+        if (config('services.wordpress.writes_enabled') && app()->environment('production')) {
+            $schedule->command('booking:promotions reconcile')
                 ->everyMinute()
-                ->withoutOverlapping(10);
-            $schedule->command('wordpress:black-friday-booking-fee reconcile-test')
-                ->everyMinute()
-                ->withoutOverlapping(10);
-        }
-        if (config('wp_residence_promo_text.enabled')) {
-            $schedule->command('wordpress:residence-promo-text reconcile')
-                ->everyMinute()
-                ->withoutOverlapping(10);
+                ->withoutOverlapping(15);
         }
         // $schedule->command('inspire')->hourly();
         // $schedule->call(function(){
