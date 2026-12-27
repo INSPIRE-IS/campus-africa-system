@@ -33,10 +33,21 @@ class ManageBookingPromotions extends Command
                     $this->warn('Another promotion job is running.');
                     return 1;
                 }
+                // Share the same lock and scheduler. Wording errors cannot block fee restoration.
+                $issues = [];
+                try {
+                    $issues = app(\App\Services\WordPressWording::class)->due();
+                } catch (Throwable $failure) {
+                    report($failure);
+                    $issues['queue'] = $failure->getMessage();
+                }
+                foreach ($issues as $id => $message) {
+                    $this->error("Wording #{$id}: {$message}");
+                }
                 foreach ($wordpress->reconcile() as $key => $status) {
                     $this->line("{$key}: {$status}");
                 }
-                return 0;
+                return $issues ? 1 : 0;
             }
             if ($action === 'verify') {
                 $differences = $wordpress->verify((string) $this->option('campaign'));

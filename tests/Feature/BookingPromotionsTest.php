@@ -122,6 +122,146 @@ class BookingPromotionsTest extends TestCase
         $this->pricing->validateSchedule();
     }
 
+    public function test_year_end_overlay_keeps_the_baseline_and_expires_with_the_offer(): void
+    {
+        $this->fakeSite();
+        $this->posts['residences'][1592]['acf']['promo_text'] = null;
+        $this->campaigns->reconcile();
+        foreach ($this->posts['residences'] as &$residence) {
+            $residence['acf']['booking_fee_wording'] = "Non-refundable\n<strong>Notice</strong>";
+        }
+        unset($residence);
+        $park = "<strong>– Small Sharing = R250</strong>\r\n– Other room types = R500\r\n– Small Sharing = R250\r\n– Other room types = R500";
+        $this->posts['residences'][4130]['acf']['booking_fee_wording'] = $park;
+        $special = "Non-refundable:\n- Single = R350\n- 2 Sharing = R150";
+        foreach ([1633, 1639] as $id) {
+            $this->posts['residences'][$id]['acf']['booking_fee_wording'] = $special;
+        }
+        $wording = app(\App\Services\WordPressWording::class);
+        $plans = $wording->yearEnd();
+        $this->assertCount(11, $plans);
+        $wording->schedule($plans, 'Support', CarbonImmutable::now(), CarbonImmutable::parse($this->offer->ends_at, 'Africa/Johannesburg'), 'manual');
+        $this->assertSame([], $wording->due());
+        $this->assertSame(str_replace(['R250', 'R500'], 'R200', $park), $this->posts['residences'][4130]['acf']['booking_fee_wording']);
+        $this->assertSame(str_replace('R350', 'R200', $special), $this->posts['residences'][1633]['acf']['booking_fee_wording']);
+        $this->assertSame("Non-refundable\n<strong>Notice</strong>", $this->posts['residences'][1653]['acf']['booking_fee_wording']);
+        $this->assertSame([], $this->campaigns->verify('year-end-2026'));
+        $this->assertSame([], $wording->yearEnd());
+        CarbonImmutable::setTestNow('2027-01-07T00:00:00+02:00');
+        $this->artisan('booking:promotions', ['action' => 'reconcile'])->assertExitCode(0);
+        $this->assertSame($park, $this->posts['residences'][4130]['acf']['booking_fee_wording']);
+        $this->assertSame($special, $this->posts['residences'][1639]['acf']['booking_fee_wording']);
+        $this->assertNull($this->posts['residences'][1592]['acf']['promo_text']);
+        $this->assertSame([], $this->campaigns->verify('year-end-2026'));
+        $this->assertSame(11, DB::table('wordpress_updates')->whereNotNull('restore_of')
+            ->whereIn('field', ['promo_text', 'booking_fee_wording'])->where('status', 'confirmed')->count());
+    }
+
+    public function test_a_temporary_test_preserves_null_and_records_the_linked_restore(): void
+    {
+        $this->fakeSite();
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = null;
+        $wording = app(\App\Services\WordPressWording::class);
+        $plan = $wording->plan($this->posts['residences'][1592], 'booking_fee_wording', '');
+        $now = CarbonImmutable::now('Africa/Johannesburg');
+        $ids = $wording->schedule([$plan], 'Admin', $now->addMinute(), $now->addMinutes(2), 'test_text');
+        $this->assertSame([], $wording->due());
+        $this->assertCount(0, $this->writes);
+        CarbonImmutable::setTestNow($now->addMinute());
+        $this->assertSame([], $wording->due());
+        $update = DB::table('wordpress_updates')->where('id', $ids[0])->first();
+        $this->assertSame('null', $update->before_value);
+        $this->assertSame('""', $update->after_value);
+        $this->assertSame('confirmed', $update->status);
+        CarbonImmutable::setTestNow($now->addMinutes(2));
+        $this->assertSame([], $wording->due());
+        $this->assertSame('null', DB::table('wordpress_updates')->where('restore_of', $ids[0])->value('after_value'));
+        $this->assertNull($this->posts['residences'][1592]['acf']['booking_fee_wording']);
+        $wording->due();
+        $this->assertCount(2, $this->writes);
+    }
+
+    public function test_manual_restore_does_not_overwrite_later_wordpress_edits(): void
+    {
+        $this->fakeSite();
+        $wording = app(\App\Services\WordPressWording::class);
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = 'Original';
+        $plan = $wording->plan($this->posts['residences'][1592], 'booking_fee_wording', 'Temporary');
+        $now = CarbonImmutable::now('Africa/Johannesburg');
+        $ids = $wording->schedule([$plan], 'Admin', $now, null, 'manual');
+        $this->assertSame([], $wording->due());
+        $wording->restore($ids[0], 'Admin', $now);
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = 'Edited by staff';
+        $this->assertCount(1, $wording->due());
+        $this->assertSame('conflict', DB::table('wordpress_updates')->where('restore_of', $ids[0])->value('status'));
+        $this->assertSame('Edited by staff', $this->posts['residences'][1592]['acf']['booking_fee_wording']);
+        $this->assertCount(1, $this->writes);
+    }
+
+    public function test_server_preview_needs_approval_and_a_changed_input_invalidates_the_code(): void
+    {
+        $this->fakeSite();
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = 'Before';
+        $options = ['--residence' => '1592', '--field' => 'booking_fee_wording', '--value' => 'Test',
+            '--restore-at' => '2026-12-27 01:00', '--test' => true];
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('wordpress:updates', ['action' => 'preview'] + $options));
+        $this->assertSame(1, preg_match('/--confirm=([a-f0-9]{16})/', \Illuminate\Support\Facades\Artisan::output(), $matches));
+        $this->assertSame([], $this->writes);
+        $this->assertSame(0, DB::table('wordpress_updates')->count());
+        $options += ['--confirm' => $matches[1], '--by' => 'Support'];
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = 'Changed externally';
+        $this->artisan('wordpress:updates', ['action' => 'apply'] + $options)->assertExitCode(1);
+        $this->assertSame([], $this->writes);
+        $this->posts['residences'][1592]['acf']['booking_fee_wording'] = 'Before';
+        $this->artisan('wordpress:updates', ['action' => 'apply'] + $options)->assertExitCode(0);
+        $this->assertSame('Test', $this->posts['residences'][1592]['acf']['booking_fee_wording']);
+        $this->artisan('wordpress:updates', ['action' => 'history'])->assertExitCode(0);
+        $this->artisan('wordpress:updates', ['action' => 'show', '--id' => 1])->assertExitCode(0);
+        $this->artisan('wordpress:updates', ['action' => 'restore', '--id' => 1, '--confirm' => '1', '--by' => 'Jason'])->assertExitCode(0);
+        $this->assertSame('Before', $this->posts['residences'][1592]['acf']['booking_fee_wording']);
+        $this->assertStringContainsString('Jason', DB::table('wordpress_updates')->where('restore_of', 1)->value('actor'));
+    }
+
+    public function test_missed_window_never_posts_and_a_later_edit_blocks_a_scheduled_write(): void
+    {
+        $this->fakeSite();
+        $wording = app(\App\Services\WordPressWording::class);
+        $now = CarbonImmutable::now('Africa/Johannesburg');
+        $residence = &$this->posts['residences'][1592];
+        $residence['acf']['booking_fee_wording'] = 'Before';
+        $plan = $wording->plan($residence, 'booking_fee_wording', 'Temporary');
+        $ids = $wording->schedule([$plan], 'Support', $now, $now->addMinute(), 'scheduled');
+        CarbonImmutable::setTestNow($now->addMinutes(2));
+        $this->assertSame([], $wording->due());
+        $this->assertSame('expired', DB::table('wordpress_updates')->where('id', $ids[0])->value('status'));
+        $ids = $wording->schedule([$plan], 'Support', $now, null, 'scheduled');
+        $residence['acf']['booking_fee_wording'] = 'Later edit';
+        $this->assertCount(1, $wording->due());
+        $this->assertSame('conflict', DB::table('wordpress_updates')->where('id', $ids[0])->value('status'));
+        $this->assertSame([], $this->writes);
+    }
+
+    public function test_lost_text_confirmation_is_checked_before_restoration_without_repeating_the_write(): void
+    {
+        $this->fakeSite();
+        $post = &$this->posts['residences'][1592];
+        $post['acf']['booking_fee_wording'] = 'Before';
+        $wording = app(\App\Services\WordPressWording::class);
+        $plan = $wording->plan($post, 'booking_fee_wording', 'Temporary');
+        $now = CarbonImmutable::now('Africa/Johannesburg');
+        $ids = $wording->schedule([$plan], 'Support', $now, $now->addMinute(), 'test_text');
+        $this->loseConfirmation = true;
+        $this->assertCount(1, $wording->due());
+        $this->assertSame('unconfirmed', DB::table('wordpress_updates')->where('id', $ids[0])->value('status'));
+        $this->assertSame([], $wording->due());
+        $this->assertSame('confirmed', DB::table('wordpress_updates')->where('id', $ids[0])->value('status'));
+        $this->assertCount(1, $this->writes);
+        CarbonImmutable::setTestNow($now->addMinutes(2));
+        $this->assertSame([], $wording->due());
+        $this->assertSame('Before', $post['acf']['booking_fee_wording']);
+        $this->assertCount(2, $this->writes);
+    }
+
     private function fakeSite(): void
     {
         foreach ($this->offer->rules['residences'] as $id => $slug) {
