@@ -32,6 +32,7 @@ use App\Models\PropertyPermission;
 use Jenssegers\Agent\Agent;
 use Grosv\LaravelPasswordlessLogin\LoginUrl;
 use App\Models\BookingPayment;
+use App\Services\BookingPromotions;
 use App\Models\StudentsInfo;
 use DateTime;
 use App\Models\InstitutionProperties;
@@ -5347,7 +5348,7 @@ class HomeController extends Controller
 
             $bookingID = $placeholder . $id_booking;
 
-            Booking::where('userId', $bookingId)->where('year', $this_year)->update(["property" => $property, "roomType" => $roomTypeNew, 'booking_code' => $bookingYear . $bookingPrefix . $bookingID, "property_data_id" => null, "floor" => null, "unit" => null, "room" => null, "bed" => null, "bed_code" => null, "room_rate" => null]);
+            Booking::where('userId', $bookingId)->where('year', $this_year)->update(["property" => $property, "roomType" => $roomTypeNew, 'booking_code' => $bookingYear . $bookingPrefix . $bookingID, "property_data_id" => null, "floor" => null, "unit" => null, "room" => null, "bed" => null, "bed_code" => null]);
 
             //Update the User robot
             // User::where('id', $bookingId)->update(['rob_40_bed' => 1, 'rob_50_approve' => 0, 'rob_55_lease' => 3]);
@@ -5469,7 +5470,12 @@ class HomeController extends Controller
                 }
             }
 
-            if ($booking_data['room_rate'] == "0") {
+            $feeFields = (int) $booking->roomType === (int) $roomTypeNewId ? [] : app(BookingPromotions::class)->roomChangeFee(
+                $booking, $studentInfo, $booking_data['room_rate'], $request->property, $roomTypeId
+            );
+            $booking_data['room_rate'] = $feeFields['booking_fee'] ?? $booking->room_rate;
+
+            if ($feeFields && $booking_data['room_rate'] == "0") {
 
                 $uploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
@@ -5538,7 +5544,7 @@ class HomeController extends Controller
 
                     $payment = BookingPayment::where('bookingId', $booking->id)->first();
 
-                    BookingPayment::where('bookingId', $booking->id)->update(['booking_fee' => $booking_data['room_rate'], 'booking_fee_waived' => 0, 'rob_b_waived' => 0, 'deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly_rental, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
+                    BookingPayment::where('bookingId', $booking->id)->update($feeFields + ['deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly_rental, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
                 }
 
 
@@ -5551,51 +5557,40 @@ class HomeController extends Controller
 
                 ActionList::create($actionFileData);
             } else {
-                // UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->update([
-                //     'status' => 'Rejected'
-                // ]);
+                if ($feeFields) {
 
-                $fileUploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
+                    $fileUploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
-                if ($fileUploaded && $fileUploaded->fileUrl !== null) {
-                    if ($oldData->room_rate !== $booking_data['room_rate']) {
+                    if ($fileUploaded && $fileUploaded->fileUrl !== null) {
+                        if ($oldData->room_rate !== $booking_data['room_rate']) {
 
-                        // UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->update([
-                        //     'status' => 'Uploaded'
-                        // ]);
-                        // User::where('id', $bookingId)->update(['rob_10_fee' => 1]);
 
+                            UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
+                                'status' => 'Rejected'
+                            ]);
+
+                            $userData = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
+                            if ($userData->rob_40_bed != 2) {
+                                StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_40_bed' => 0]);
+                            }
+                            StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 0]);
+                        }
+                    } else {
                         UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
                             'status' => 'Rejected'
                         ]);
-
                         $userData = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
                         if ($userData->rob_40_bed != 2) {
                             StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_40_bed' => 0]);
                         }
-                        // User::where('id', $bookingId)->update(['rob_10_fee' => 0]);
                         StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 0]);
                     }
-                } else {
-                    UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
-                        'status' => 'Rejected'
+
+
+                    StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update([
+                        'bookingStatus' => 'Action'
                     ]);
-                    // User::where('id', $bookingId)->update(['rob_10_fee' => 0]);
-                    $userData = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
-                    if ($userData->rob_40_bed != 2) {
-                        StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_40_bed' => 0]);
-                    }
-                    StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 0]);
                 }
-
-                //Recalculate booking status
-                // User::where('id', $bookingId)->update([
-                //     'bookingStatus' => 'Action'
-                // ]);
-
-                StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update([
-                    'bookingStatus' => 'Action'
-                ]);
 
                 Booking::where('userId', $bookingId)->where('year', $this_year)->update(['room_rate' => $booking_data['room_rate']]);
 
@@ -5639,17 +5634,19 @@ class HomeController extends Controller
 
                 $payment = BookingPayment::where('bookingId', $booking->id)->first();
 
-                BookingPayment::where('bookingId', $booking->id)->update(['booking_fee' => $booking_data['room_rate'], 'booking_fee_waived' => 0, 'rob_b_waived' => 0, 'deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly_rental, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
+                BookingPayment::where('bookingId', $booking->id)->update($feeFields + ['deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly_rental, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
                 // }
 
-                $actionFileData['userUid'] = $bookingId;
-                $actionFileData['action'] = "Booking Fee updated to R" . $booking_data['room_rate'];
-                $actionFileData['actionUserUid'] = Auth::user()->id;
-                $actionFileData['actionUserDisplayName'] = Auth::user()->userFirstName;
-                $actionFileData['actionUserRole'] = Auth::user()->userRole;
-                $actionFileData['year'] = $this_year;
+                if ($feeFields) {
+                    $actionFileData['userUid'] = $bookingId;
+                    $actionFileData['action'] = "Booking Fee updated to R" . $booking_data['room_rate'];
+                    $actionFileData['actionUserUid'] = Auth::user()->id;
+                    $actionFileData['actionUserDisplayName'] = Auth::user()->userFirstName;
+                    $actionFileData['actionUserRole'] = Auth::user()->userRole;
+                    $actionFileData['year'] = $this_year;
 
-                ActionList::create($actionFileData);
+                    ActionList::create($actionFileData);
+                }
             }
 
             if ($studentInfo->rob_60_cancelled == '1') {
@@ -5740,7 +5737,7 @@ class HomeController extends Controller
             $user = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
 
 
-            if ($oldData->roomId !== $booking->roomType) {
+            if ((int) $oldData->roomId !== (int) $booking->roomType) {
 
                 $lookup = Lookups::where('group_id', '7')->first();
                 $user = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
@@ -5856,7 +5853,12 @@ class HomeController extends Controller
                     }
                 }
 
-                if ($booking_data['room_rate'] == "0") {
+                $feeFields = app(BookingPromotions::class)->roomChangeFee(
+                    $booking, $user, $booking_data['room_rate'], $booking->property, $roomTypeId
+                );
+                $booking_data['room_rate'] = $feeFields['booking_fee'] ?? $booking->room_rate;
+
+                if ($feeFields && $booking_data['room_rate'] == "0") {
 
                     $uploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
@@ -5924,7 +5926,7 @@ class HomeController extends Controller
 
                     $payment = BookingPayment::where('bookingId', $booking->id)->first();
 
-                    BookingPayment::where('bookingId', $booking->id)->update(['booking_fee' => $booking_data['room_rate'], 'booking_fee_waived' => 0, 'rob_b_waived' => 0, 'deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
+                    BookingPayment::where('bookingId', $booking->id)->update($feeFields + ['deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
                     // }
 
                     $actionFileData['userUid'] = $bookingId;
@@ -5937,39 +5939,33 @@ class HomeController extends Controller
                     ActionList::create($actionFileData);
                 } else {
                     // UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->update([
-                    //     'status' => 'Rejected'
-                    // ]);
+                    if ($feeFields) {
 
-                    $fileUploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
+                        $fileUploaded = UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
-                    if ($fileUploaded && $fileUploaded->fileUrl !== null) {
-                        if ($oldData->room_rate != $booking_data['room_rate']) {
+                        if ($fileUploaded && $fileUploaded->fileUrl !== null) {
+                            if ($oldData->room_rate != $booking_data['room_rate']) {
 
+                                UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
+                                    'status' => 'Uploaded'
+                                ]);
+                                StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 1]);
+                            }
+                        } else {
                             UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
-                                'status' => 'Uploaded'
+                                'status' => 'Rejected'
                             ]);
-                            // User::where('id', $bookingId)->update(['rob_10_fee' => 1]);
-                            StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 1]);
+                            $userData = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
+                            if ($userData->rob_40_bed != 2) {
+                                StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_40_bed' => 0]);
+                            }
+                            StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 0]);
                         }
-                    } else {
-                        UserFiles::where('userUid', $bookingId)->where('fileId', 'proof_of_payment')->where('year', $this_year)->update([
-                            'status' => 'Rejected'
-                        ]);
-                        // User::where('id', $bookingId)->update(['rob_10_fee' => 0]);
-                        $userData = StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->first();
-                        if ($userData->rob_40_bed != 2) {
-                            StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_40_bed' => 0]);
-                        }
-                        StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update(['rob_10_fee' => 0]);
-                    }
 
-                    //Recalculate booking status
-                    // User::where('id', $bookingId)->update([
-                    //     'bookingStatus' => 'Action'
-                    // ]);
-                    StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update([
-                        'bookingStatus' => 'Action'
-                    ]);
+                        StudentsInfo::where('userUid', $bookingId)->where('year', $this_year)->update([
+                            'bookingStatus' => 'Action'
+                        ]);
+                    }
 
                     Booking::where('userId', $bookingId)->where('year', $this_year)->update(['room_rate' => $booking_data['room_rate']]);
 
@@ -6013,7 +6009,7 @@ class HomeController extends Controller
 
                     $payment = BookingPayment::where('bookingId', $booking->id)->first();
 
-                    BookingPayment::where('bookingId', $booking->id)->update(['booking_fee' => $booking_data['room_rate'], 'booking_fee_waived' => 0, 'rob_b_waived' => 0, 'deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
+                    BookingPayment::where('bookingId', $booking->id)->update($feeFields + ['deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $monthly, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded, 'nsfas_rate' => $nsfas_rate]);
                     // }
 
                     // if($booking_data['room_rate'] != $booking->room_rate){
@@ -6046,15 +6042,17 @@ class HomeController extends Controller
 
                     //     BookingPayment::where('bookingId', $booking->id)->update(['booking_fee' => $booking_data['room_rate'], 'booking_fee_waived' => 0, 'rob_b_waived' => 0, 'deposit' => $deposit, 'deposit_waived' => 0, 'rob_deposit_waived' => 0, 'monthly_rental' => $deposit, 'monthly_rental_total' => $yearly_rent, 'total_top_up' => $yearly_rent - $funded, 'funded_monthly' => $monthlyFunded, 'total_funded' => $funded]);
                     // }
+                    if ($feeFields) {
 
-                    $actionFileData['userUid'] = $bookingId;
-                    $actionFileData['action'] = "Booking Fee updated to R" . $booking_data['room_rate'];
-                    $actionFileData['actionUserUid'] = Auth::user()->id;
-                    $actionFileData['actionUserDisplayName'] = Auth::user()->userFirstName;
-                    $actionFileData['actionUserRole'] = Auth::user()->userRole;
-                    $actionFileData['year'] = $this_year;
+                        $actionFileData['userUid'] = $bookingId;
+                        $actionFileData['action'] = "Booking Fee updated to R" . $booking_data['room_rate'];
+                        $actionFileData['actionUserUid'] = Auth::user()->id;
+                        $actionFileData['actionUserDisplayName'] = Auth::user()->userFirstName;
+                        $actionFileData['actionUserRole'] = Auth::user()->userRole;
+                        $actionFileData['year'] = $this_year;
 
-                    ActionList::create($actionFileData);
+                        ActionList::create($actionFileData);
+                    }
                 }
             }
         }
@@ -11048,7 +11046,7 @@ class HomeController extends Controller
         }
 
 
-        Booking::where('userId', $request->userUid)->where('year', $this_year)->update(['property_data_id' => null, 'floor' => null, 'unit' => null, 'room' => null, 'bed' => null, 'bed_code' => null, 'room_rate' => null]);
+        Booking::where('userId', $request->userUid)->where('year', $this_year)->update(['property_data_id' => null, 'floor' => null, 'unit' => null, 'room' => null, 'bed' => null, 'bed_code' => null]);
         //Update the User robot
         // User::where('id',  $request->userUid)->update(['rob_40_bed' => 1, 'rob_50_approve' => 0, 'rob_55_lease' => 3]);
         StudentsInfo::where('userUid', $request->userUid)->where('year', $this_year)->update(['rob_40_bed' => 1, 'rob_50_approve' => 0, 'rob_55_lease' => 3]);
@@ -11202,16 +11200,20 @@ class HomeController extends Controller
             }
         }
 
+        $feeFields = (int) $booking->roomType === (int) $roomTypeNewId ? [] : app(BookingPromotions::class)->roomChangeFee(
+            $booking, $student, $booking_data['room_rate'], $booking_data['property'], $roomTypeId
+        );
+        if ($feeFields) {
+            $booking_data['room_rate'] = $feeFields['booking_fee'];
+        } else {
+            unset($booking_data['room_rate']);
+        }
         Booking::where('userId', $request->userUid)->where('year', $this_year)->update($booking_data);
 
-        if ($booking_data['room_rate'] == "0") {
+        if ($feeFields && $booking_data['room_rate'] == "0") {
 
             // User::where('id', $user->id)->update(["rob_10_fee" => 2]);
             StudentsInfo::where('userUid', $request->userUid)->where('year', $this_year)->update(["rob_10_fee" => 2]);
-
-            $this_year = Lookups::where('group_id', '4')->where('is_active_year', '1')->first();
-            $this_year = $this_year->lookup_name;
-
             $bookingfee = UserFiles::where('userUid', $request->userUid)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
             $userData = StudentsInfo::where('userUid', $request->userUid)->where('year', $this_year)->first();
@@ -11242,11 +11244,7 @@ class HomeController extends Controller
             $actionFileData['year'] = $this_year;
 
             ActionList::create($actionFileData);
-        } else {
-
-            $this_year = Lookups::where('group_id', '4')->where('is_active_year', '1')->first();
-            $this_year = $this_year->lookup_name;
-
+        } elseif ($feeFields) {
             $fileUploaded = UserFiles::where('userUid', $request->userUid)->where('fileId', 'proof_of_payment')->where('year', $this_year)->first();
 
             if ($fileUploaded && $fileUploaded->fileUrl !== null) {
@@ -11338,13 +11336,11 @@ class HomeController extends Controller
 
         if (!empty($alreadyPayment)) {
 
-
-            $bookingPrice = $booking_data['room_rate'];
             $residenceId = 0;
             $roomTypeData = RoomTypes::where('id', $booking->roomType)->first();
             $booking->property = Residence::where('id', $booking->property)->pluck('residence')->first();
 
-            $userInfo = StudentsInfo::where('bookingId', $booking->id)->orderBy('year', 'desc')->first();
+            $userInfo = $student;
 
             if (!empty($userInfo)) {
 
@@ -11409,11 +11405,8 @@ class HomeController extends Controller
                     }
                 }
                 ///////////////////////////////////
-                BookingPayment::where("bookingId", $booking->id)->update([
+                BookingPayment::where("bookingId", $booking->id)->update($feeFields + [
                     "bookingId" => $booking->id,
-                    "booking_fee" => $bookingPrice,
-                    "booking_fee_waived" => 0,
-                    "rob_b_waived" => 0,
                     "loan_admin_fee" => $admin_fee,
                     "loan_admin_fee_waived" => 0,
                     "rob_loan_waived" => 0,

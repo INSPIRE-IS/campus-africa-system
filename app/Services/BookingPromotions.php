@@ -2,7 +2,10 @@
 
 namespace App\Services;
 
+use App\Models\Booking;
 use App\Models\BookingPromotion;
+use App\Models\OnlinePayments;
+use App\Models\StudentsInfo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -35,6 +38,36 @@ class BookingPromotions
 
         $offer = $this->active($year);
         return $offer ? $offer->quote($fee, $propertyId, $wpRoomId) : null;
+    }
+
+    // An empty update leaves the existing fee, promotion and proof workflow intact.
+    public function roomChangeFee(Booking $booking, StudentsInfo $student, $standardFee, $propertyId, $wpRoomId): array
+    {
+        $payment = $booking->bookingPayment;
+        if ($payment && ((int) $payment->booking_fee_waived === 1 || (int) $payment->rob_b_waived === 2)) {
+            return [];
+        }
+
+        // A zero fee can be auto-approved without a payment. Recheck eligibility
+        // when moving from a fee-exempt room to a chargeable one.
+        if ((int) $student->fee_approved === 1 || (int) $student->rob_10_fee === 1
+            || ((int) $student->rob_10_fee === 2 && (float) ($payment->booking_fee ?? $booking->room_rate) > 0)) {
+            return [];
+        }
+
+        $references = array_filter([$booking->booking_code, $booking->booking_payment_ref]);
+        if ($references && OnlinePayments::where('userUid', $booking->userId)
+            ->whereIn('reference', $references)->where('status', 'Approved')->exists()) {
+            return [];
+        }
+
+        $quote = $this->quote($standardFee, $booking->year, $propertyId, $wpRoomId);
+        return [
+            'booking_fee' => $quote['fee'] ?? $standardFee,
+            'booking_fee_promotion' => $quote['campaign'] ?? null,
+            'booking_fee_waived' => 0,
+            'rob_b_waived' => 0,
+        ];
     }
 
     public function validateSchedule(): void
