@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\Booking;
 use App\Models\BookingPayment;
+use App\Models\StudentsInfo;
 use App\Models\BookingPromotion;
 use App\Services\BookingPromotions;
 use App\Services\WordPressCampaigns;
@@ -85,6 +87,62 @@ class BookingPromotionsTest extends TestCase
         CarbonImmutable::setTestNow('2027-01-07T00:00:00+02:00');
         $this->assertNull($this->pricing->quote(500, 2027, 2, 1848));
         $this->assertSame(350, $payment->promotionalFee(500));
+    }
+
+    public function test_room_change_uses_change_time_and_destination_not_saved_campaign(): void
+    {
+        $booking = new Booking(['year' => 2027, 'room_rate' => 350]);
+        $payment = new BookingPayment(['booking_fee' => 350, 'booking_fee_promotion' => 'xmas-bonanza-2026']);
+        $booking->setRelation('bookingPayment', $payment);
+        $student = new StudentsInfo();
+        $change = function ($base, $property, $room) use ($booking, $student) {
+            return $this->pricing->roomChangeFee($booking, $student, $base, $property, $room);
+        };
+
+        CarbonImmutable::setTestNow('2026-12-26T23:59:59+02:00');
+        $this->assertSame(350, $change(500, 2, 1843)['booking_fee']);
+        $this->assertNull($change(350, 5, 1850)['booking_fee_promotion']);
+        CarbonImmutable::setTestNow('2026-12-27T00:00:00+02:00');
+        $payment->fill($change('500', 2, '1843'));
+        $this->assertSame(200, $payment->booking_fee);
+        $this->assertSame('year-end-2026', $payment->booking_fee_promotion);
+        $this->assertSame(150, $change(150, 5, 1849)['booking_fee']);
+        $this->assertSame(150, $change(150, 6, 1852)['booking_fee']);
+        $this->assertSame(0, $change(0, 2, 1843)['booking_fee']);
+        $booking->year = 2026;
+        $this->assertSame(500, $change(500, 2, 1843)['booking_fee']);
+        $booking->year = 2027;
+        CarbonImmutable::setTestNow('2027-01-07T00:00:00+02:00');
+        $payment->fill($change(500, 2, 1843));
+        $this->assertSame(500, $payment->booking_fee);
+        $this->assertNull($payment->booking_fee_promotion);
+    }
+
+    public function test_room_change_preserves_payment_proof_and_waivers(): void
+    {
+        $booking = new Booking(['year' => 2027, 'userId' => 7, 'booking_code' => 'test']);
+        $payment = new BookingPayment(['booking_fee' => 350]);
+        $booking->setRelation('bookingPayment', $payment);
+        $student = new StudentsInfo();
+        $change = function () use ($booking, $student) {
+            return $this->pricing->roomChangeFee($booking, $student, 500, 2, 1843);
+        };
+        foreach (['fee_approved' => 1, 'rob_10_fee' => 1] as $field => $value) {
+            $student->$field = $value;
+            $this->assertSame([], $change());
+            $student->$field = 0;
+        }
+        $student->rob_10_fee = 2;
+        $this->assertSame([], $change());
+        $payment->booking_fee = 0;
+        $payment->rob_b_waived = 2;
+        $this->assertSame([], $change());
+        $payment->rob_b_waived = 0;
+        DB::statement('CREATE TABLE online_payment (userUid INTEGER, reference TEXT, status TEXT)');
+        DB::table('online_payment')->insert(['userUid' => 7, 'reference' => 'other', 'status' => 'Approved']);
+        $this->assertSame(200, $change()['booking_fee']);
+        $booking->booking_payment_ref = 'other';
+        $this->assertSame([], $change());
     }
 
     public function test_black_friday_is_reference_only_even_with_old_flags_present(): void

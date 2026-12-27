@@ -4,7 +4,8 @@ Schedule in booking_promotions using local Africa/Johannesburg DATETIME, inclusi
 
 - percentage: discount_percent (0 < percent <= 100), optional excluded_property_ids (local property IDs).
 - fixed_fee: fee in whole rand. fixed_fee_with_exceptions also needs room_fees keyed by **WordPress room IDs**.
-- Only new online quotes for booking_year, after funding rules. Zero fees stay zero. Payment rows keep the price and campaign. No historical Black Friday changes.
+- New online quotes and unpaid room-type changes use the booking year and the offer active at confirmation (Johannesburg time), after funding rules. Zero base fees stay zero. Save the amount and campaign together; clear the campaign when the new room is not eligible or the offer has ended.
+- Student dashboard and Applications (with or without bed allocation): changing beds within a room type does not reprice the booking fee. Preserve paid fees, proof under review and booking-fee waivers. A zero fee automatically approved without payment is not a paid fee. Monthly rent and deposits follow their separate rules. No historical repricing.
 - publish_fees: temporary residence bases and nonblank positive room overrides. publish_text: temporary ACF promo_text. residences maps allowed WP IDs to expected slugs. Permanent monthly rental updates are explicit price_from changes with a slug and expected from/to values. Never copy permanent_rentals into a new campaign by default.
 - Private snapshots belong to the site database. The existing Christmas wording snapshot must remain in shared Laravel storage. Its end is overridden at handoff. Do not run the old Xmas reconcile manually.
 

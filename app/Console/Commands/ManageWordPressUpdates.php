@@ -28,7 +28,18 @@ class ManageWordPressUpdates extends Command
         {--test : Label a temporary single-field test; requires --restore-at}
         {--confirm= : Approval code from preview, or row ID for restore/cancel}';
 
-    protected $description = 'Inspect Laravel WordPress writes and schedule guarded residence wording edits';
+        // After deploying through Forge and running the migration, preview the live wording:
+        // php artisan wordpress:updates preview --year-end
+        // Review the before and after text, then use the confirmation code printed by your server to apply it immediately:
+        // php artisan wordpress:updates apply --year-end --by=Jason --confirm=CODE
+        // php artisan wordpress:updates apply --year-end --by=Jason --confirm=0e9e89b4d169812a
+        // review the history of changes:
+        // php artisan wordpress:updates history
+        // review the history of changes for a specific residence:
+        // php artisan wordpress:updates history --residence=1234
+        // php artisan booking:promotions verify --campaign=year-end-2026
+
+        // protected $description = 'Inspect Laravel WordPress writes and schedule guarded residence wording edits';
 
     public function handle(WordPressWording $wording, WordPressBookingFeePromotionService $site): int
     {
