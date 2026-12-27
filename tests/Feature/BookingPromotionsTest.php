@@ -38,6 +38,8 @@ class BookingPromotionsTest extends TestCase
             'services.wordpress.writes_enabled' => true,
         ]);
         Storage::fake('local');
+        require_once database_path('migrations/2026_12_27_064500_create_wordpress_updates_table.php');
+        (new \CreateWordpressUpdatesTable())->up();
         foreach (glob(database_path('migrations/2026_12_26_*php')) as $path) {
             require_once $path;
         }

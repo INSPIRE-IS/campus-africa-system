@@ -137,8 +137,8 @@ class WordPressBookingFeePromotionService
                     continue;
                 }
 
-                $response = $this->writeField($target, $target['promotion_value']);
                 $oldValue = array_key_exists($key, $currentValues) ? $currentValues[$key] : null;
+                $response = $this->writeField($target, $target['promotion_value'], $oldValue, 'activation');
                 $this->recordEvent($state, $target, $oldValue, $target['promotion_value'], $response, 'activated');
                 $state['targets'][$index]['activated_at'] = $this->now()->toIso8601String();
                 $this->saveState($state);
@@ -195,8 +195,8 @@ class WordPressBookingFeePromotionService
                     continue;
                 }
 
-                $response = $this->writeField($target, $target['original_value']);
                 $oldValue = array_key_exists($key, $currentValues) ? $currentValues[$key] : null;
+                $response = $this->writeField($target, $target['original_value'], $oldValue, 'restore');
                 $this->recordEvent($state, $target, $oldValue, $target['original_value'], $response, 'restored');
                 $state['targets'][$index]['restored_at'] = $this->now()->toIso8601String();
                 $this->saveState($state);
@@ -360,7 +360,7 @@ class WordPressBookingFeePromotionService
 
         try {
             if (!$this->valuesMatch($currentValue, $desiredValue)) {
-                $response = $this->writeField($target, $desiredValue);
+                $response = $this->writeField($target, $desiredValue, $currentValue, $restore ? 'test_restore' : 'test');
                 $this->recordEvent(
                     $state,
                     $target,
@@ -579,33 +579,36 @@ class WordPressBookingFeePromotionService
         return $response->json();
     }
 
-    public function publishField(array $target, $value)
+    public function publishField(array $target, $value, $before, string $source, ?string $campaign, ?int $scheduledId = null)
     {
         if (!config('services.wordpress.writes_enabled')
-            || !in_array($target['field'], ['booking_fee', 'booking_fee_override', 'promo_text', 'price_from'], true)) {
+            || !in_array($target['field'], ['booking_fee', 'booking_fee_override', 'promo_text', 'booking_fee_wording', 'price_from'], true)) {
             throw new RuntimeException('WordPress field write not allowed.');
         }
         $this->assertReadConfiguration();
-        return $this->writeField($target, $value);
+        return $this->writeField($target, $value, $before, $source, $campaign, $scheduledId);
     }
 
-    private function writeField(array $target, $value)
+    private function writeField(array $target, $value, $before, string $source, ?string $campaign = 'black-friday-2026', ?int $scheduledId = null)
     {
         // WordPress exposes room overrides as string|null, while residence fees are numeric.
         $requestValue = $target['field'] === 'booking_fee_override' && $value !== null
             ? (string) $value
             : $value;
 
-        $response = $this->request()->post(
-            $this->wordpressUrl . '/' . $target['post_type'] . '/' . $target['id'],
-            ['acf' => [$target['field'] => $requestValue]]
-        );
+        $response = WordPressUpdates::send($target, $before, $requestValue, $source, $campaign, function () use ($target, $requestValue) {
+            return $this->request()->post(
+                $this->wordpressUrl . '/' . $target['post_type'] . '/' . $target['id'],
+                ['acf' => [$target['field'] => $requestValue]]
+            );
+        }, $scheduledId);
 
         $this->assertSuccessful($response, "update {$target['post_type']} {$target['id']}");
 
         $returnedId = (int) data_get($response->json(), 'id');
         $returnedValue = data_get($response->json(), 'acf.' . $target['field']);
-        if ($returnedId !== (int) $target['id'] || !$this->valuesMatch($returnedValue, $value)) {
+        if ($returnedId !== (int) $target['id'] || !array_key_exists($target['field'], (array) $response->json('acf'))
+            || !WordPressUpdates::matches($target['field'], $returnedValue, $value)) {
             throw new RuntimeException(
                 "WordPress did not confirm {$target['post_type']} {$target['id']} {$target['field']}=" . $this->displayValue($value) . '.'
             );

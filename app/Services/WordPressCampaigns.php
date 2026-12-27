@@ -92,7 +92,9 @@ class WordPressCampaigns
         }
         $original = $post['acf'][$field];
         if ($field === 'promo_text') {
-            $original = (string) $original;
+            if ($original !== null && !is_string($original)) {
+                throw new RuntimeException('Unexpected promo text format.');
+            }
         } elseif (!is_numeric($original) || (float) $original <= 0) {
             throw new RuntimeException("Unexpected {$field} on {$type} {$post['id']}.");
         }
@@ -121,10 +123,10 @@ class WordPressCampaigns
         foreach ($targets as $target) {
             $post = collect($inventory[$target['post_type']])->firstWhere('id', $target['id']);
             $expected = in_array($snapshot->status, ['restored', 'restoring'], true) && $target['field'] !== 'price_from'
-                ? $target['original_value'] : $target['promotion_value'];
+                ? $target['original_value'] : WordPressUpdates::publishedValue($target, $key);
             $field = $target['field'];
             if (!$post || $post['slug'] !== $target['slug'] || !array_key_exists($field, $post['acf'])
-                || (string) $post['acf'][$field] !== (string) $expected) {
+                || !WordPressUpdates::matches($field, $post['acf'][$field], $expected)) {
                 $differences[] = [$target['id'], $field, $post['acf'][$field] ?? '(missing)', $expected];
             }
         }
@@ -181,7 +183,7 @@ class WordPressCampaigns
             if (!$snapshot) {
                 $targets = $this->preview($offer);
                 foreach ($targets as $target) {
-                    if ($target['field'] === 'promo_text' && strpos($target['original_value'], 'Xmas Bonanza:') === 0) {
+                    if ($target['field'] === 'promo_text' && strpos((string) $target['original_value'], 'Xmas Bonanza:') === 0) {
                         throw new RuntimeException('Christmas wording still present. Verify shared storage and the WordPress cache.');
                     }
                 }
@@ -221,10 +223,11 @@ class WordPressCampaigns
                 return 'window_ended';
             }
             $current = $this->current($target);
-            $expected = $restore ? $target['promotion_value'] : $target['original_value'];
+            $expected = $restore ? WordPressUpdates::publishedValue($target, $snapshot->campaign_key) : $target['original_value'];
             $desired = $restore ? $target['original_value'] : $target['promotion_value'];
-            if ((string) $current !== (string) $desired) {
-                if ((string) $current !== (string) $expected) {
+            if (!WordPressUpdates::matches($target['field'], $current, $desired)) {
+                if (!WordPressUpdates::matches($target['field'], $current, $expected)) {
+                    WordPressUpdates::conflict($target, $current, $desired, $restore ? 'restore' : 'campaign', $snapshot->campaign_key);
                     $conflicts[] = $target['id'] . ':' . $target['field'];
                     // Restore other rooms even if someone edited one of the fees.
                     if ($restore) {
@@ -238,7 +241,7 @@ class WordPressCampaigns
                 // Persist before POST: a timeout may follow a successful write.
                 $targets[$index]['status'] = 'attempted';
                 $this->save($snapshot, $targets, $status);
-                $this->wordpress->publishField($target, $desired);
+                $this->wordpress->publishField($target, $desired, $current, $restore ? 'restore' : 'campaign', $snapshot->campaign_key);
                 Log::info('Campaign WordPress field confirmed', [
                     'campaign' => $snapshot->campaign_key, 'id' => $target['id'],
                     'field' => $target['field'], 'before' => $current, 'after' => $desired,

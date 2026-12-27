@@ -152,6 +152,9 @@ class WordPressResidencePromoText
             if ($current === $desired && ($restore || $target['attempted'])) {
                 // A retry after a successful write need not send another POST.
             } elseif ($current !== $expected) {
+                WordPressUpdates::conflict(['post_type' => 'residences', 'id' => $target['id'],
+                    'slug' => $target['slug'], 'field' => 'promo_text'], $current, $desired,
+                    $restore ? 'legacy_restore' : 'legacy', config('wp_residence_promo_text.campaign'));
                 $status = $restore ? 'restore_conflict' : 'activation_conflict';
                 Log::warning('WordPress residence promo text changed outside the job', [
                     'residence_id' => $target['id'], 'status' => $status,
@@ -159,7 +162,11 @@ class WordPressResidencePromoText
             } else {
                 $state['targets'][$index]['attempted'] = true;
                 $this->save($state);
-                $response = $this->request()->post($this->url($target['id']), ['acf' => ['promo_text' => $desired]]);
+                $post = ['post_type' => 'residences', 'id' => $target['id'], 'slug' => $target['slug'], 'field' => 'promo_text'];
+                $response = WordPressUpdates::send($post, $current, $desired, $restore ? 'legacy_restore' : 'legacy',
+                    config('wp_residence_promo_text.campaign'), function () use ($target, $desired) {
+                        return $this->request()->post($this->url($target['id']), ['acf' => ['promo_text' => $desired]]);
+                    });
                 if ($this->value($response, $target['id'], $target['slug']) !== $desired) {
                     throw new RuntimeException('WordPress did not confirm promo text for residence ' . $target['id'] . '.');
                 }
@@ -199,12 +206,12 @@ class WordPressResidencePromoText
         return Http::withBasicAuth($username, $password)->acceptJson()->timeout(12);
     }
 
-    private function read(int $id, string $slug): string
+private function read(int $id, string $slug): ?string
     {
         return $this->value($this->request()->get($this->url($id), ['context' => 'edit']), $id, $slug);
     }
 
-    private function value($response, int $id, string $slug): string
+private function value($response, int $id, string $slug): ?string
     {
         if (!$response->successful()) {
             throw new RuntimeException("WordPress request for residence {$id} failed (HTTP {$response->status()}).");
@@ -216,7 +223,7 @@ class WordPressResidencePromoText
             throw new RuntimeException("Unexpected residence or promo_text is not exposed in ACF for residence {$id}.");
         }
 
-        return (string) $acf['promo_text'];
+        return $acf['promo_text'];
     }
 
     private function save(array $state): void
