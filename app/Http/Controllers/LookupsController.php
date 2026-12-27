@@ -1009,8 +1009,8 @@ class LookupsController extends Controller
         $yearLookupCache = [];
         $yearFundingCache = [];
 
-        $jsonDataResidence = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/residences'));
-        $jsonDataRooms = json_decode(file_get_contents('https://www.campusafrica.co.za/wp-json/wp/v2/rooms?per_page=100'));
+        $jsonDataResidence = \App\Services\BookingPromotions::residences();
+        $jsonDataRooms = \App\Services\BookingPromotions::rooms();
 
 
         foreach ($allBookings as $booking) {
@@ -1457,6 +1457,9 @@ class LookupsController extends Controller
             }
 
             $updateData = array_intersect_key($expected, array_filter($fieldToggles));
+            if ($payment->booking_fee_promotion) {
+                unset($updateData['booking_fee'], $updateData['booking_fee_waived'], $updateData['rob_b_waived']);
+            }
             if (!empty($updateData)) {
                 BookingPayment::where('id', $payment->id)->update($updateData);
                 $updated++;

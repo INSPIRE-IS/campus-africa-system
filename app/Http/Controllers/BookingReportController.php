@@ -284,20 +284,23 @@ class BookingReportController extends Controller
 
         if ($roomActive === 0) {
             try {
-                $wordpressResponse = Http::withBasicAuth($wordpressUsername, $wordpressPassword)
-                    ->acceptJson()
-                    ->timeout(30)
-                    ->post($wordpressUrl . '/rooms/' . $roomMap, [
-                        'acf' => [
-                            'offline' => $setting,
-                        ],
-                    ]);
+                $post = app(\App\Services\WordPressBookingFeePromotionService::class)->readCampaignPost('rooms', (int) $roomMap);
+                if (!in_array($post['acf']['offline'] ?? null, [0, 1, true, false, '0', '1'], true)) {
+                    throw new \RuntimeException('Room offline field is missing.');
+                }
+                $target = ['post_type' => 'rooms', 'id' => (int) $roomMap, 'slug' => $post['slug'] ?? '', 'field' => 'offline'];
+                $wordpressResponse = \App\Services\WordPressUpdates::send($target, $post['acf']['offline'], $setting,
+                    'room_availability', null, function () use ($wordpressUsername, $wordpressPassword, $wordpressUrl, $roomMap, $setting) {
+                        return Http::withBasicAuth($wordpressUsername, $wordpressPassword)
+                            ->acceptJson()->timeout(30)
+                            ->post($wordpressUrl . '/rooms/' . $roomMap, ['acf' => ['offline' => $setting]]);
+                    });
 
                 $responseData = $wordpressResponse->json();
                 $returnedRoomId = data_get($responseData, 'id');
                 $returnedOffline = data_get($responseData, 'acf.offline');
                 $responseMatches = (string) $returnedRoomId === $roomMap
-                    && (bool) $returnedOffline === (bool) $setting;
+                    && \App\Services\WordPressUpdates::matches('offline', $returnedOffline, $setting);
 
                 Log::info('WordPress room activation response.', [
                     'local_room_type_id' => $selectedRoom->id,

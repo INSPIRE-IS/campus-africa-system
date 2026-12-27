@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\BookingPromotion;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -50,9 +51,9 @@ class WordPressResidencePromoText
         return [$start, $end];
     }
 
-    public function preview(?int $residenceId = null): array
+    public function preview(?int $residenceId = null, ?array $settings = null): array
     {
-        $settings = config('wp_residence_promo_text');
+        $settings = $settings ?? config('wp_residence_promo_text');
         $residences = $settings['residences'];
         $message = trim((string) $settings['message']);
         if ($message === '' || !$residences) {
@@ -78,10 +79,14 @@ class WordPressResidencePromoText
         return $targets;
     }
 
-    public function reconcile(): string
+    public function reconcile(bool $retire = false, ?BookingPromotion $offer = null): string
     {
-        if (!config('wp_residence_promo_text.enabled') || !config('services.wordpress.writes_enabled')) {
+        if ((!$retire && !$offer && !config('wp_residence_promo_text.enabled')) || !config('services.wordpress.writes_enabled')) {
             throw new RuntimeException('Residence promo text and WordPress writes must both be enabled.');
+        }
+        if ($offer && ($offer->campaign_key !== config('wp_residence_promo_text.campaign')
+            || !$offer->activeAt(CarbonImmutable::now()) || empty($offer->rules['publish_text']))) {
+            throw new RuntimeException('The legacy text snapshot requires its active Christmas database row.');
         }
 
         $state = $this->state();
@@ -96,16 +101,17 @@ class WordPressResidencePromoText
             ? [CarbonImmutable::parse($state['starts_at']), CarbonImmutable::parse($state['ends_at'])]
             : $this->window();
         $now = CarbonImmutable::now($start->getTimezone());
-        if ($now->lt($start)) {
+        if (!$retire && $now->lt($start)) {
             return 'waiting';
         }
-        if ($now->gte($end)) {
+        // A successor may start before the end saved in the old release's snapshot.
+        if ($retire || $now->gte($end)) {
             return $state ? $this->apply($state, true) : 'ended_without_activation';
         }
         if ($state && $state['status'] !== 'prepared') {
             return $state['status'];
         }
-        if (config('wp_residence_promo_text.requires_xmas_booking_fee')
+        if (!$offer && config('wp_residence_promo_text.requires_xmas_booking_fee')
             && !app(XmasBookingFeePromotion::class)->active()) {
             return 'waiting_for_booking_discount';
         }
@@ -116,7 +122,7 @@ class WordPressResidencePromoText
                 'starts_at' => $start->toIso8601String(),
                 'ends_at' => $end->toIso8601String(),
                 'status' => 'prepared',
-                'targets' => $this->preview(),
+                'targets' => $this->preview(null, $offer ? $offer->rules : null),
             ];
             $this->save($state);
         }
@@ -146,6 +152,9 @@ class WordPressResidencePromoText
             if ($current === $desired && ($restore || $target['attempted'])) {
                 // A retry after a successful write need not send another POST.
             } elseif ($current !== $expected) {
+                WordPressUpdates::conflict(['post_type' => 'residences', 'id' => $target['id'],
+                    'slug' => $target['slug'], 'field' => 'promo_text'], $current, $desired,
+                    $restore ? 'legacy_restore' : 'legacy', config('wp_residence_promo_text.campaign'));
                 $status = $restore ? 'restore_conflict' : 'activation_conflict';
                 Log::warning('WordPress residence promo text changed outside the job', [
                     'residence_id' => $target['id'], 'status' => $status,
@@ -153,7 +162,11 @@ class WordPressResidencePromoText
             } else {
                 $state['targets'][$index]['attempted'] = true;
                 $this->save($state);
-                $response = $this->request()->post($this->url($target['id']), ['acf' => ['promo_text' => $desired]]);
+                $post = ['post_type' => 'residences', 'id' => $target['id'], 'slug' => $target['slug'], 'field' => 'promo_text'];
+                $response = WordPressUpdates::send($post, $current, $desired, $restore ? 'legacy_restore' : 'legacy',
+                    config('wp_residence_promo_text.campaign'), function () use ($target, $desired) {
+                        return $this->request()->post($this->url($target['id']), ['acf' => ['promo_text' => $desired]]);
+                    });
                 if ($this->value($response, $target['id'], $target['slug']) !== $desired) {
                     throw new RuntimeException('WordPress did not confirm promo text for residence ' . $target['id'] . '.');
                 }
@@ -193,12 +206,12 @@ class WordPressResidencePromoText
         return Http::withBasicAuth($username, $password)->acceptJson()->timeout(12);
     }
 
-    private function read(int $id, string $slug): string
+private function read(int $id, string $slug): ?string
     {
         return $this->value($this->request()->get($this->url($id), ['context' => 'edit']), $id, $slug);
     }
 
-    private function value($response, int $id, string $slug): string
+private function value($response, int $id, string $slug): ?string
     {
         if (!$response->successful()) {
             throw new RuntimeException("WordPress request for residence {$id} failed (HTTP {$response->status()}).");
@@ -210,7 +223,7 @@ class WordPressResidencePromoText
             throw new RuntimeException("Unexpected residence or promo_text is not exposed in ACF for residence {$id}.");
         }
 
-        return (string) $acf['promo_text'];
+        return $acf['promo_text'];
     }
 
     private function save(array $state): void

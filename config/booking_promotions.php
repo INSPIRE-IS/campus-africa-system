@@ -2,7 +2,8 @@
 
 return [
     'black_friday_2026' => [
-        'enabled' => env('BLACK_FRIDAY_2026_ENABLED', false),
+        // Retired. Keep the old command's snapshot/status readable, never schedule writes.
+        'enabled' => false,
         'name' => 'Black Friday & Cyber Monday 2026',
         'timezone' => 'Africa/Johannesburg',
         'starts_at' => '2026-11-26 20:00:00',

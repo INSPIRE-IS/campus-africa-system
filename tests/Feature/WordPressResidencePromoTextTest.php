@@ -11,12 +11,14 @@ use Tests\TestCase;
 
 class WordPressResidencePromoTextTest extends TestCase
 {
+    use \Tests\UsesWordPressAudit;
     private $values = [1592 => 'Previous wording', 1623 => ''];
     private $slugs = [1592 => '49-jorissen', 1623 => '80-jorissen'];
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->isolateWordPressAudit();
         Storage::fake('local');
         config([
             'services.wordpress.url' => 'https://wordpress.test/wp-json/wp/v2',

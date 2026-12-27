@@ -11,9 +11,11 @@ use Tests\TestCase;
 
 class ManageBlackFridayBookingFeeCommandTest extends TestCase
 {
+    use \Tests\UsesWordPressAudit;
     protected function setUp(): void
     {
         parent::setUp();
+        $this->isolateWordPressAudit();
 
         Storage::fake('local');
         config([
