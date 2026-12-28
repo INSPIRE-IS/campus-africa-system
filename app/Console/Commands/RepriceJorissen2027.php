@@ -13,7 +13,8 @@ class RepriceJorissen2027 extends Command
 {
     protected $signature = 'booking:jorissen-2027
         {--apply : Write the reviewed batch instead of previewing}
-        {--confirm= : Required for apply: APPLY_179}
+        {--revert : Restore the original amounts of the committed batch only}
+        {--confirm= : Required for writes: APPLY_179 or REVERT_179}
         {--operator= : Staff initials or change ticket for the audit log}';
     
     // php artisan booking:jorissen-2027 --apply --confirm=APPLY_179 --operator=Jason
@@ -21,12 +22,19 @@ class RepriceJorissen2027 extends Command
     protected $description = 'Preview or apply the reviewed 49 Jorissen 2027 rental correction';
     private const SNAPSHOT = '5b2742f9522abeeacea540b84328198e341d1fd78e343e88c99e249521094fac';
     private const BACKUP = 'ca49_rent_backup_20261227';
+    private const REVERSAL_BACKUP = 'ca49_rent_before_revert_20261227';
+    private const ORIGINAL_RUN = '8cd62b38-ee67-4837-a627-c708b684a6ae';
+    private const COMMITTED_AT = '2026-12-27T15:11:49+00:00';
     private $log;
     private $run;
 
     public function handle(): int
     {
         $apply = $this->option('apply');
+        $revert = $this->option('revert');
+        $backup = $revert ? self::REVERSAL_BACKUP : self::BACKUP;
+        $confirmation = $revert ? 'REVERT_179' : 'APPLY_179';
+        $this->info($revert ? 'REVERT: restore the original 179 rental quotes' : 'FORWARD: reviewed rental correction');
         $operator = trim((string) $this->option('operator'));
         $path = storage_path('logs/49-jorissen-2027.log');
         $this->run = (string) Str::uuid();
@@ -42,27 +50,31 @@ class RepriceJorissen2027 extends Command
             $db = DB::connection();
             $this->audit('started', ['apply' => $apply, 'operator' => $operator,
                 'account' => getenv('USER') ?: getenv('USERNAME'), 'database' => $db->getDatabaseName(), 'host' => gethostname()]);
-            if ($apply && ($this->option('confirm') !== 'APPLY_179' || $operator === '')) {
-                throw new RuntimeException('Apply requires --confirm=APPLY_179 and --operator=<initials or ticket>.');
+            if ($apply && ($this->option('confirm') !== $confirmation || $operator === '')) {
+                throw new RuntimeException("Write requires --confirm={$confirmation} and --operator=<initials or ticket>.");
             }
             if ($db->getDriverName() !== 'mysql' || $db->transactionLevel() !== 0) {
                 throw new RuntimeException('Requires a fresh MySQL session.');
             }
 
             $pdo = $db->getPdo();
-            $sql = $this->eligibilitySql();
+            $sql = $this->eligibilitySql($revert);
+            if ($revert && (int) $pdo->query('SELECT COUNT(*) FROM '.self::BACKUP)->fetchColumn() !== 179) {
+                throw new RuntimeException('Expected exactly 179 rows in the original backup.');
+            }
             if (!$apply) {
-                $this->review($pdo->query($sql)->fetchAll(PDO::FETCH_OBJ));
+                $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_OBJ);
+                $this->review($pdo, $rows, false);
                 $this->audit('preview_complete');
                 $this->info('Preview only. No changes saved.');
                 return 0;
             }
 
             // DDL implicitly commits on MySQL. Never create a table inside the write transaction.
-            $pdo->exec('CREATE TABLE IF NOT EXISTS '.self::BACKUP.' LIKE booking_payments');
+            $pdo->exec('CREATE TABLE IF NOT EXISTS '.$backup.' LIKE booking_payments');
             $engines = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
-                AND table_name IN ('booking_payments','".self::BACKUP."') AND engine='InnoDB'")->fetchColumn();
-            if ((int) $engines !== 2 || $pdo->query('SELECT 1 FROM '.self::BACKUP.' LIMIT 1')->fetchColumn()) {
+                AND table_name IN ('booking_payments','".$backup."') AND engine='InnoDB'")->fetchColumn();
+            if ((int) $engines !== 2 || $pdo->query('SELECT 1 FROM '.$backup.' LIMIT 1')->fetchColumn()) {
                 throw new RuntimeException('Requires InnoDB and an empty backup. Check previous runs; never truncate the backup.');
             }
             $pdo->exec('CREATE TEMPORARY TABLE ca49_prices (
@@ -74,14 +86,14 @@ class RepriceJorissen2027 extends Command
             $pdo->beginTransaction();
             $phase = 'rolled_back';
             $rows = $pdo->query($sql.' FOR UPDATE')->fetchAll(PDO::FETCH_OBJ);
-            $this->review($rows);
-            $this->writeBatch($pdo, $rows);
-            $this->audit('verified_before_commit', ['rows' => 179, 'backup' => self::BACKUP]);
+            $this->review($pdo, $rows, true);
+            $this->writeBatch($pdo, $rows, $backup);
+            $this->audit('verified_before_commit', ['rows' => 179, 'backup' => $backup]);
             $phase = 'commit_unknown';
             $pdo->commit();
             $phase = 'committed_log_error';
             $this->audit('committed', ['rows' => 179]);
-            $this->info('Committed and verified 179 payment rows. Backup: '.self::BACKUP);
+            $this->info(($revert ? 'Reversal committed' : 'Committed').' and verified 179 payment rows. Backup: '.$backup);
             return 0;
         } catch (Throwable $e) {
             if (isset($pdo) && $pdo->inTransaction()) {
@@ -99,9 +111,11 @@ class RepriceJorissen2027 extends Command
         }
     }
 
-    private function eligibilitySql(): string
+    private function eligibilitySql(bool $revert): string
     {
-        return <<<'SQL'
+        // Reuse the original eligibility rules, but price from the immutable backup on reversal.
+        $source = $revert ? self::BACKUP : 'booking_payments';
+        return <<<SQL
 -- Reviewed 27 Dec 2026. Never broaden the list when a booking fails eligibility.
 SELECT b.id AS bid, p.id AS pid, b.roomType AS rt, s.studentType AS funding,
        p.monthly_rental AS rent, p.deposit AS dep, p.funded_monthly AS fm,
@@ -110,7 +124,7 @@ SELECT b.id AS bid, p.id AS pid, b.roomType AS rt, s.studentType AS funding,
 FROM bookings_data b
 JOIN room_types r ON r.id=b.roomType AND r.property_id=2
 JOIN students_info s ON s.bookingId=b.id AND s.userUid=b.userId AND s.year=b.year
-JOIN booking_payments p ON p.bookingId=b.id
+JOIN {$source} p ON p.bookingId=b.id
 LEFT JOIN (SELECT DISTINCT userUid FROM user_lease_token
            WHERE year=2027 OR (year IS NULL AND active=1 AND deleted_at IS NULL)) t ON t.userUid=b.userId
 LEFT JOIN (SELECT DISTINCT userUid FROM user_files
@@ -158,8 +172,16 @@ ORDER BY b.id
 SQL;
     }
 
-    private function review(array $rows): void
+    private function review(PDO $pdo, array $rows, bool $lock): void
     {
+        $revert = $this->option('revert');
+        if ($revert && count($rows) !== 179) {
+            $original = $pdo->query('SELECT bookingId FROM '.self::BACKUP)->fetchAll(PDO::FETCH_COLUMN);
+            $missing = array_values(array_diff($original, array_column($rows, 'bid')));
+            $this->audit('eligibility_conflicts', ['booking_ids' => $missing]);
+            throw new RuntimeException('Eligibility changed. Check missing or duplicate bookings: '.implode(', ', $missing));
+        }
+
         $lines = [];
         $totals = [0, 0, 0, 0];
         foreach ($rows as $row) {
@@ -171,16 +193,29 @@ SQL;
             $totals[1] += $row->dep - $row->after['deposit'];
             $totals[2] += $row->topup - $row->after['total_top_up'];
             $totals[3] += $row->dep > 0 ? 1 : 0;
-            $this->audit('planned', ['booking_id' => $row->bid, 'payment_id' => $row->pid,
-                'previous_update' => $row->previous_update, 'before' => $row->before, 'after' => $row->after]);
+            if ($revert) {
+                [$row->before, $row->after] = [$row->after, $row->before];
+            }
         }
 
-        $this->line(sprintf('%d eligible | rent -R%d | deposits -R%d | top-ups -R%d | %d deposits', count($rows), ...$totals));
-        $this->audit('review', ['eligible' => count($rows), 'rent_reduction' => $totals[0],
-            'deposit_reduction' => $totals[1], 'topup_reduction' => $totals[2], 'deposits' => $totals[3]]);
+        $sign = $revert ? '+' : '-';
+        $this->line(sprintf("%d eligible | rent {$sign}R%d | deposits {$sign}R%d | top-ups {$sign}R%d | %d deposits", count($rows), ...$totals));
+        $direction = $revert ? -1 : 1;
+        $this->audit('review', ['eligible' => count($rows), 'rent_reduction' => $direction * $totals[0],
+            'deposit_reduction' => $direction * $totals[1], 'topup_reduction' => $direction * $totals[2],
+            'deposits' => $totals[3]]);
         if (count($rows) !== 179 || $totals !== [344100, 8260, 261500, 34]
             || hash('sha256', implode("\n", $lines)) !== self::SNAPSHOT) {
             throw new RuntimeException('Reviewed IDs, rates, funding or eligibility changed. Review the live extract again.');
+        }
+        if ($revert) {
+            $this->checkReversal($pdo, $rows, $lock);
+        }
+        foreach ($rows as $row) {
+            $this->audit($revert ? 'restore_planned' : 'planned', [
+                'booking_id' => $row->bid, 'payment_id' => $row->pid, 'previous_update' => $row->previous_update,
+                'before' => $row->before, 'after' => $row->after,
+            ]);
         }
     }
 
@@ -192,14 +227,52 @@ SQL;
             'total_top_up' => ($rent - $funded) * 10, 'deposit' => $row->dep > 0 ? $rent : 0];
     }
 
-    private function writeBatch(PDO $pdo, array $rows): void
+    private function checkReversal(PDO $pdo, array $rows, bool $lock): void
+    {
+        // Compare every other payment column too. Don't overwrite a later edit, even
+        // when monthly rent is unchanged. The application may have progressed since preview.
+        $originals = $pdo->query('SELECT * FROM '.self::BACKUP.' ORDER BY id'.($lock ? ' FOR UPDATE' : ''))
+            ->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        $current = $pdo->query('SELECT p.*, UNIX_TIMESTAMP(p.updated_at) AS changed_epoch
+            FROM booking_payments p JOIN '.self::BACKUP.' old ON old.id=p.id AND old.bookingId=p.bookingId
+            ORDER BY p.id'.($lock ? ' FOR UPDATE' : ''))->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        $blocked = [];
+        $commitTime = strtotime(self::COMMITTED_AT);
+        foreach ($rows as $row) {
+            $original = $originals[$row->pid] ?? [];
+            $live = $current[$row->pid] ?? [];
+            $timestamp = $live['changed_epoch'] ?? 0;
+            unset($live['changed_epoch']);
+            $matches = $timestamp >= $commitTime - 2 && $timestamp <= $commitTime;
+            foreach ($row->before as $field => $expected) {
+                if (!isset($live[$field], $original[$field])
+                    || (float) $live[$field] !== (float) $expected
+                    || (float) $original[$field] !== (float) $row->after[$field]) {
+                    $matches = false;
+                }
+                unset($original[$field], $live[$field]);
+            }
+            $row->previous_update = $live['updated_at'] ?? null;
+            unset($original['updated_at'], $live['updated_at']);
+            if (!$matches || $original !== $live) {
+                $blocked[] = $row->bid;
+            }
+        }
+        if ($blocked) {
+            $this->audit('reversal_conflicts', ['booking_ids' => $blocked]);
+            throw new RuntimeException('Changed or missing payments; check booking IDs: '.implode(', ', $blocked));
+        }
+    }
+
+    private function writeBatch(PDO $pdo, array $rows, string $backup): void
     {
         $insert = $pdo->prepare('INSERT INTO ca49_prices VALUES (?,?,?,?,?,?,?,?,?,?)');
         foreach ($rows as $r) {
-            $insert->execute([$r->bid, $r->pid, $r->rent, $r->target, $r->dep, $r->after['deposit'],
-                $r->fm, $r->after['funded_monthly'], $r->topup, $r->after['total_top_up']]);
+            $insert->execute([$r->bid, $r->pid, $r->before['monthly_rental'], $r->after['monthly_rental'],
+                $r->before['deposit'], $r->after['deposit'], $r->before['funded_monthly'],
+                $r->after['funded_monthly'], $r->before['total_top_up'], $r->after['total_top_up']]);
         }
-        $backed = $pdo->exec('INSERT INTO '.self::BACKUP.' SELECT p.* FROM booking_payments p
+        $backed = $pdo->exec('INSERT INTO '.$backup.' SELECT p.* FROM booking_payments p
             JOIN ca49_prices q ON q.pid=p.id AND q.bid=p.bookingId');
         if ($backed !== 179) {
             throw new RuntimeException('Incomplete backup.');
@@ -233,6 +306,9 @@ SQL
     // Fail closed before commit: a successful logger fallback is not an audit trail.
     private function audit(string $event, array $data = []): void
     {
+        if ($this->option('revert')) {
+            $data = ['direction' => 'reversal', 'original_run' => self::ORIGINAL_RUN] + $data;
+        }
         $line = json_encode(['at' => gmdate('c'), 'run' => $this->run, 'event' => $event] + $data,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES).PHP_EOL;
         if (fwrite($this->log, $line) !== strlen($line) || !fflush($this->log)

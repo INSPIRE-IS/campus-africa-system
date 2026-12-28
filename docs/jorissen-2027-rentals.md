@@ -24,6 +24,15 @@ php artisan booking:jorissen-2027 --apply --confirm=APPLY_179 --operator=YOUR_TI
 
 Use your own initials or change ticket. Read the result, not just the row plans. storage/logs/49-jorissen-2027.log is append-only JSON lines grouped by run UUID. Retain a secure off-site copy. Only a committed event confirms the write. The transaction backs up the original payment rows to ca49_rent_backup_20261227 and verifies all 179 new balances before committing. The table itself may remain empty on failure. A nonempty backup blocks reapplication.
 
+## Reverse only the 27 December committed run
+
+The first adjustment committed 179 rows (run 8cd62b38-ee67-4837-a627-c708b684a6ae). Preserve the original log and backup. This reversal is a second audited event, not a history rewrite. It does not revert public rates or future bookings.
+
+1. Keep a fresh full backup. Review later receipts, leases, student communications and any external billing first. Pause pricing, allocation, document generation and worker activity for the affected applications. Stop if the previous rates would conflict with a quoted or signed agreement.
+2. Run `php artisan booking:jorissen-2027 --revert`. Require a successful preview, 179 eligible, increases of R344100 rent, R8260 deposits and R261500 top-ups (part of rental), 34 deposits. If blocked, investigate IDs, leases, MySQL time zone and timestamps; never bypass the guard.
+3. Only with reversal authority: `php artisan booking:jorissen-2027 --revert --apply --confirm=REVERT_179 --operator=YOUR_TICKET`. Both previews and writes log direction and original run. Apply locks and rechecks; a missing or edited row, an eligibility mismatch or a failed verification blocks the whole batch. Check the committed event for this reversal UUID. Preserve ca49_rent_before_revert_20261227 as the second snapshot. No refund or receipt is processed.
+4. Export the restored records with the exact IDs for written approval. Disclose the initial change and reversal dates. A future repricing needs fresh checks and a new approved batch; the original command cannot write over either backup.
+
 ## Interrupted or disputed run
 
 If the commit outcome is unclear, check the backup count and compare current payment amounts by payment ID and bookingId to the logged before/after values. A verified_before_commit event is not a commit. Do not truncate the backup or rerun blindly. Before reverting, review later payments, manual edits and leases. Restore only the six reviewed pricing fields for rows still matching the recorded after-values, under a separately approved transaction. Never replace entire live payment rows.
