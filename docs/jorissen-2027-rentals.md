@@ -33,6 +33,15 @@ The first adjustment committed 179 rows (run 8cd62b38-ee67-4837-a627-c708b684a6a
 3. Only with reversal authority: `php artisan booking:jorissen-2027 --revert --apply --confirm=REVERT_179 --operator=YOUR_TICKET`. Both previews and writes log direction and original run. Apply locks and rechecks; a missing or edited row, an eligibility mismatch or a failed verification blocks the whole batch. Check the committed event for this reversal UUID. Preserve ca49_rent_before_revert_20261227 as the second snapshot. No refund or receipt is processed.
 4. Export the restored records with the exact IDs for written approval. Disclose the initial change and reversal dates. A future repricing needs fresh checks and a new approved batch; the original command cannot write over either backup.
 
+## Approved reapplication after reversal (29 December)
+
+Alex approved only the 179 reviewed bookings. The 48 manual checks and all new bookings are outside this batch. Deploy the updated command, keep both December snapshots and the shared storage/logs/49-jorissen-2027.log. The live reversal commit must be in this log. If it was rotated, locate the original audit evidence before proceeding. Do not fabricate a replacement entry.
+
+1. Run `php artisan booking:jorissen-2027 --reapply` on the intended Forge release. This logs a preview without creating a backup or updating payments. Require the original reductions above, both backups verified, the correct reversal UUID and a completed preview. A count of 179 alone is insufficient.
+2. Stop on any conflict. Check signed or issued agreements, later payments and external billing. Take a fresh backup and pause affected edits, signing and workers as described above. Repeat the preview.
+3. Only after review: `php artisan booking:jorissen-2027 --reapply --apply --confirm=REAPPLY_179 --operator=Jason` (use actual operator). The transaction repeats eligibility and both historical comparisons, checking restored timestamps against the committed reversal. It creates a separate snapshot in ca49_rent_before_reapply_20261229. Never clear or reuse any populated backup.
+4. Require 'Reapplication committed and verified 179 payment rows' and a committed audit event for this UUID. Retain all three backups and logs. Do not use the old --revert for this new run. No receipt, booking fee or refund is changed.
+
 ## Interrupted or disputed run
 
 If the commit outcome is unclear, check the backup count and compare current payment amounts by payment ID and bookingId to the logged before/after values. A verified_before_commit event is not a commit. Do not truncate the backup or rerun blindly. Before reverting, review later payments, manual edits and leases. Restore only the six reviewed pricing fields for rows still matching the recorded after-values, under a separately approved transaction. Never replace entire live payment rows.

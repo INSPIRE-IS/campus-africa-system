@@ -14,7 +14,8 @@ class RepriceJorissen2027 extends Command
     protected $signature = 'booking:jorissen-2027
         {--apply : Write the reviewed batch instead of previewing}
         {--revert : Restore the original amounts of the committed batch only}
-        {--confirm= : Required for writes: APPLY_179 or REVERT_179}
+        {--reapply : Reprice only the approved 179 after the December reversal}
+        {--confirm= : Required for writes: APPLY_179, REVERT_179 or REAPPLY_179}
         {--operator= : Staff initials or change ticket for the audit log}';
     
     // php artisan booking:jorissen-2027 --apply --confirm=APPLY_179 --operator=Jason
@@ -23,6 +24,7 @@ class RepriceJorissen2027 extends Command
     private const SNAPSHOT = '5b2742f9522abeeacea540b84328198e341d1fd78e343e88c99e249521094fac';
     private const BACKUP = 'ca49_rent_backup_20261227';
     private const REVERSAL_BACKUP = 'ca49_rent_before_revert_20261227';
+    private const REAPPLY_BACKUP = 'ca49_rent_before_reapply_20261229';
     private const ORIGINAL_RUN = '8cd62b38-ee67-4837-a627-c708b684a6ae';
     private const COMMITTED_AT = '2026-12-27T15:11:49+00:00';
     private $log;
@@ -32,14 +34,20 @@ class RepriceJorissen2027 extends Command
     {
         $apply = $this->option('apply');
         $revert = $this->option('revert');
-        $backup = $revert ? self::REVERSAL_BACKUP : self::BACKUP;
-        $confirmation = $revert ? 'REVERT_179' : 'APPLY_179';
-        $this->info($revert ? 'REVERT: restore the original 179 rental quotes' : 'FORWARD: reviewed rental correction');
+        $reapply = $this->option('reapply');
+        if ($revert && $reapply) {
+            $this->error('Choose either --revert or --reapply, not both.');
+            return 1;
+        }
+        $backup = $reapply ? self::REAPPLY_BACKUP : ($revert ? self::REVERSAL_BACKUP : self::BACKUP);
+        $confirmation = $reapply ? 'REAPPLY_179' : ($revert ? 'REVERT_179' : 'APPLY_179');
+        $this->info($reapply ? 'REAPPLY: 179 approved rentals only' :
+            ($revert ? 'REVERT: restore the original 179 rental quotes' : 'FORWARD: reviewed rental correction'));
         $operator = trim((string) $this->option('operator'));
         $path = storage_path('logs/49-jorissen-2027.log');
         $this->run = (string) Str::uuid();
         $this->info("Run {$this->run} | {$path}");
-        $this->log = fopen($path, 'ab');
+        $this->log = fopen($path, $reapply ? 'a+b' : 'ab');
         if (!$this->log || !flock($this->log, LOCK_EX | LOCK_NB)) {
             $this->error('Audit log unavailable or another run is in progress.');
             return 1;
@@ -58,6 +66,9 @@ class RepriceJorissen2027 extends Command
             }
 
             $pdo = $db->getPdo();
+            if ($reapply) {
+                $this->checkReapplyBackup($pdo);
+            }
             $sql = $this->eligibilitySql($revert);
             if ($revert && (int) $pdo->query('SELECT COUNT(*) FROM '.self::BACKUP)->fetchColumn() !== 179) {
                 throw new RuntimeException('Expected exactly 179 rows in the original backup.');
@@ -93,7 +104,7 @@ class RepriceJorissen2027 extends Command
             $pdo->commit();
             $phase = 'committed_log_error';
             $this->audit('committed', ['rows' => 179]);
-            $this->info(($revert ? 'Reversal committed' : 'Committed').' and verified 179 payment rows. Backup: '.$backup);
+            $this->info(($reapply ? 'Reapplication committed' : ($revert ? 'Reversal committed' : 'Committed')).' and verified 179 payment rows. Backup: '.$backup);
             return 0;
         } catch (Throwable $e) {
             if (isset($pdo) && $pdo->inTransaction()) {
@@ -175,7 +186,7 @@ SQL;
     private function review(PDO $pdo, array $rows, bool $lock): void
     {
         $revert = $this->option('revert');
-        if ($revert && count($rows) !== 179) {
+        if (($revert || $this->option('reapply')) && count($rows) !== 179) {
             $original = $pdo->query('SELECT bookingId FROM '.self::BACKUP)->fetchAll(PDO::FETCH_COLUMN);
             $missing = array_values(array_diff($original, array_column($rows, 'bid')));
             $this->audit('eligibility_conflicts', ['booking_ids' => $missing]);
@@ -210,6 +221,8 @@ SQL;
         }
         if ($revert) {
             $this->checkReversal($pdo, $rows, $lock);
+        } elseif ($this->option('reapply')) {
+            $this->checkRestoredPayments($pdo, $rows, $lock);
         }
         foreach ($rows as $row) {
             $this->audit($revert ? 'restore_planned' : 'planned', [
@@ -264,6 +277,70 @@ SQL;
         }
     }
 
+    private function checkReapplyBackup(PDO $pdo): void
+    {
+        $query = $pdo->prepare('SELECT engine FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?');
+        $query->execute([self::REAPPLY_BACKUP]);
+        $engine = $query->fetchColumn();
+        if ($engine !== false && ($engine !== 'InnoDB' || $pdo->query('SELECT 1 FROM '.self::REAPPLY_BACKUP.' LIMIT 1')->fetchColumn())) {
+            throw new RuntimeException('Reapply backup occupied or not InnoDB. Stop; never empty it.');
+        }
+    }
+
+    private function checkRestoredPayments(PDO $pdo, array $rows, bool $lock): void
+    {
+        // The reversal set updated_at=NOW() in one statement. Check against the live
+        // commit, not the preview time or a timestamp inferred from today's payments.
+        rewind($this->log);
+        $commit = null;
+        while (($line = fgets($this->log)) !== false) {
+            $event = json_decode($line, true);
+            if (($event['event'] ?? '') === 'committed' && ($event['direction'] ?? '') === 'reversal'
+                && ($event['original_run'] ?? '') === self::ORIGINAL_RUN && ($event['rows'] ?? 0) === 179) {
+                $commit = $event;
+            }
+        }
+        if (!$commit || empty($commit['run']) || !strtotime($commit['at'] ?? '')) {
+            throw new RuntimeException('Missing committed reversal in the shared audit log. Check the original release log.');
+        }
+        $at = strtotime($commit['at']);
+        $suffix = ' ORDER BY id'.($lock ? ' FOR UPDATE' : '');
+        $original = $pdo->query('SELECT * FROM '.self::BACKUP.$suffix)->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        $discounted = $pdo->query('SELECT * FROM '.self::REVERSAL_BACKUP.$suffix)->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        $current = $pdo->query('SELECT p.*, UNIX_TIMESTAMP(p.updated_at) AS restored_epoch FROM booking_payments p
+            JOIN '.self::BACKUP.' b ON b.id=p.id AND b.bookingId=p.bookingId ORDER BY p.id'.($lock ? ' FOR UPDATE' : ''))
+            ->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+        if (count($original) !== 179 || count($discounted) !== 179 || count($current) !== 179) {
+            throw new RuntimeException('Both historical backups and matching payments must each contain 179 rows.');
+        }
+        $blocked = [];
+        $times = [];
+        foreach ($rows as $row) {
+            $old = $original[$row->pid] ?? [];
+            $prior = $discounted[$row->pid] ?? [];
+            $live = $current[$row->pid] ?? [];
+            $stamp = $live['restored_epoch'] ?? 0;
+            $times[$stamp] = true;
+            unset($live['restored_epoch'], $live['updated_at'], $old['updated_at'], $prior['updated_at']);
+            $ok = $stamp >= $at - 2 && $stamp <= $at && $live === $old;
+            foreach ($row->after as $field => $amount) {
+                if (!isset($prior[$field]) || (float) $prior[$field] !== (float) $amount) {
+                    $ok = false;
+                }
+                unset($prior[$field], $old[$field]);
+            }
+            if (!$ok || $prior !== $old) {
+                $blocked[] = $row->bid;
+            }
+        }
+        if ($blocked || count($times) !== 1) {
+            $this->audit('reapply_conflicts', ['booking_ids' => $blocked]);
+            throw new RuntimeException('Changed payment or reversal timestamp. Check booking IDs: '.implode(', ', $blocked));
+        }
+        $this->audit('restoration_verified', ['reversal_run' => $commit['run'], 'restored_at' => gmdate('c', $stamp)]);
+        $this->info('Both backups verified. All 179 restored payments match. Reversal: '.$commit['run']);
+    }
+
     private function writeBatch(PDO $pdo, array $rows, string $backup): void
     {
         $insert = $pdo->prepare('INSERT INTO ca49_prices VALUES (?,?,?,?,?,?,?,?,?,?)');
@@ -308,6 +385,8 @@ SQL
     {
         if ($this->option('revert')) {
             $data = ['direction' => 'reversal', 'original_run' => self::ORIGINAL_RUN] + $data;
+        } elseif ($this->option('reapply')) {
+            $data = ['direction' => 'reapply', 'original_run' => self::ORIGINAL_RUN] + $data;
         }
         $line = json_encode(['at' => gmdate('c'), 'run' => $this->run, 'event' => $event] + $data,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES).PHP_EOL;
