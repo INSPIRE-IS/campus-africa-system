@@ -36,7 +36,7 @@ use App\Services\BookingPromotions;
 use App\Models\StudentsInfo;
 use DateTime;
 use App\Models\InstitutionProperties;
-use Barryvdh\DomPDF\Facade as PDF;
+use Barryvdh\DomPDF\Facade\Pdf as PDF;
 use App\Models\PropertyCount;
 
 use App\Jobs\SendApproveDocMail;

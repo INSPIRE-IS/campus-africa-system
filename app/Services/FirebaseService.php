@@ -3,7 +3,7 @@
 namespace App\Services;
 
 use Kreait\Firebase\Factory;
-use Kreait\Firebase\Auth;
+use Kreait\Firebase\Contract\Auth;
 use Kreait\Firebase\Exception\Auth\EmailExists;
 use Kreait\Firebase\Exception\FirebaseException;
 use Kreait\Firebase\Exception\AuthException;
@@ -40,7 +40,7 @@ class FirebaseService
         ]);
     }
 
-    public function getAuth(): \Kreait\Firebase\Auth
+    public function getAuth(): Auth
     {
         return $this->auth;
     }
@@ -213,10 +213,6 @@ class FirebaseService
     public function registerOrUpdateUser(array $details = [], array $extra = [])
     {
         try {
-            Log::info('details');
-            Log::info($details);
-            Log::info('extra');
-            Log::info($extra);
             // Check if user exists
             $existingUser = $this->auth->getUserByEmail($details['email']);
             Log::info('✅ User exists. ' . $existingUser->uid);
